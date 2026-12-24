@@ -137,6 +137,20 @@ const dc = require('@gurumnyang/dcinside.js');
 > 댓글을 제거하려면 `await dc.deleteComment({ galleryId: 'dragonlake', postId: 글번호, commentId: 댓글번호, jar: login.jar });` 형태로 호출하면 됩니다.
 > 댓글을 작성하려면 `await dc.createComment({ galleryId: 'dragonlake', postId: 글번호, content: '댓글 내용', jar: login.jar });` 형태로 호출하면 됩니다. 게스트는 `nickname`, `password`, `captchaCode`를 함께 전달하세요.
 
+#### 보안 확인(Cloudflare Turnstile)
+
+DCInside의 글쓰기·댓글 페이지에는 Turnstile 보안 확인이 걸려 있습니다. 토큰 없이 요청해 거절되면 글을 제출하지 않고 `success: false`와 함께 서버 메시지와 `challenge`를 반환합니다.
+
+```javascript
+const write = await dc.createPost({ galleryId: 'chatgpt', subject: '제목', content: '본문', jar: login.jar });
+if (!write.success && write.challenge) {
+  console.log(write.message);            // "보안 확인 진행 중입니다. ..."
+  console.log(write.challenge.pageUrl);  // 브라우저에서 보안 확인을 해야 하는 페이지
+}
+```
+
+사용자가 브라우저에서 직접 보안 확인을 마치고 받은 토큰은 `turnstileToken` 옵션으로 전달할 수 있습니다(`createPost`, `createComment`). 토큰은 수명이 짧은 일회용이며, 이 라이브러리는 토큰을 자동으로 발급하거나 보안 확인을 우회하지 않습니다.
+
 ### 실시간 베스트 추천(실베추)
 
 실시간 베스트 추천을 수행합니다.
@@ -334,6 +348,8 @@ console.log(getRandomUserAgent()); // 무작위 User-Agent 문자열 반환
 라이브러리는 요청 실패 시 자동으로 재시도합니다. 기본 설정은 다음과 같습니다:
 - 최대 재시도 횟수: 3회
 - 재시도 간 지연 시간: 1000ms (지수 백오프 적용)
+- 재시도 대상: 네트워크 오류, 타임아웃, 408, 429, 5xx (403/404 등 나머지 4xx는 즉시 실패 처리)
+- `retryCount: 0`을 지정하면 재시도하지 않습니다.
 
 개별 호출 단위로 재시도 횟수를 바꾸려면 다음처럼 `retryCount`를 지정하세요. 공개 API에서는 재시도 간 지연 시간을 별도로 변경할 수 없습니다.
 
@@ -371,6 +387,8 @@ PC(레거시) 파서로 갤러리 페이지에서 게시글 목록을 수집합�
 #### `getPost(options)`
 
 게시글 번호로 게시글 내용을 가져옵니다. 기본은 모바일 파서입니다
+
+댓글이 100개를 넘으면 나머지 페이지를 0.5초 간격으로 추가 요청해 등록순으로 합칩니다. `totalCount`에는 삭제된 댓글도 포함되어 `items.length`보다 클 수 있습니다. 요청 한도 초과(429) 등으로 일부 페이지를 받지 못하면 `comments.incomplete`가 `true`가 됩니다.
 
 **매개변수:**
 - `options` (GetPostOptions)
@@ -474,9 +492,11 @@ PC(레거시) 파서로 게시글 내용을 가져옵니다. 인터페이스는 
     - `filename` (string): DCInside에 전달할 파일명
     - `contentType` (string): `image/jpeg`, `image/png` 같은 MIME 타입
   - `signmark` (boolean, optional): `true`일 때만 첨부 이미지에 디시 로고와 작성자 닉네임을 표기 (기본값: `false`)
+  - `turnstileToken` (string, optional): 사용자가 브라우저에서 보안 확인을 마치고 받은 토큰
 
 **반환값:**
 - `Promise<MobileCreatePostResult>`: 성공 여부, 게시글 번호, 리다이렉트 URL, 업로드된 `imageUrls`, 서버 메시지 등을 담은 객체
+- 사전검사에서 거절되면 제출하지 않고 `success: false`, `message`를 반환하며, 보안 확인이 걸린 페이지라면 `challenge`가 포함됩니다.
 
 ---
 

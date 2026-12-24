@@ -61,37 +61,49 @@ function sanitizeOptionsForError(options) {
 }
 
 /**
+ * Shared retry loop. Axios errors are converted to CrawlError inside the loop so that
+ * withRetry can stop immediately on non-retryable responses such as 403/404.
+ * @param {'GET' | 'POST'} method
+ * @param {string} url
+ * @param {any} options
+ * @param {(client: import('axios').AxiosInstance, config: any) => Promise<any>} send
+ * @returns {Promise<any>} response.data
+ */
+async function requestWithRetry(method, url, options, send) {
+  const { retryCount, jar, ...axiosConfig } = options || {};
+  const client = jar ? createJarAxiosInstance(jar) : axiosInstance;
+
+  return withRetry(async () => {
+    const finalOptions = { ...axiosConfig };
+    if (config.CRAWL && config.CRAWL.RANDOM_USER_AGENT) {
+      finalOptions.headers = {
+        ...(axiosConfig.headers || {}),
+        'User-Agent': getRandomUserAgent(),
+      };
+    }
+    try {
+      return (await send(client, finalOptions)).data;
+    } catch (error) {
+      if (axios.isAxiosError(error)) {
+        throw createHttpError(error, `${method} failed: ${url}`, { method, options: sanitizeOptionsForError(options) });
+      }
+      throw error;
+    }
+  }, {
+    maxRetries: Number.isInteger(retryCount) && retryCount >= 0 ? retryCount : RETRY_ATTEMPTS,
+    delayMs: RETRY_DELAY,
+    exponentialBackoff: true,
+  });
+}
+
+/**
  * Perform GET with retry/backoff. Optionally overrides headers.
  * @param {string} url
  * @param {(import('axios').AxiosRequestConfig & { retryCount?: number, jar?: import('tough-cookie').CookieJar })} [options] axios options
  * @returns {Promise<any>} response.data
  */
 async function getWithRetry(url, options = {}) {
-  const { retryCount, jar, ...axiosConfig } = /** @type {any} */ (options || {});
-  const retryOptions = {
-    maxRetries: retryCount || RETRY_ATTEMPTS,
-    delayMs: RETRY_DELAY,
-    exponentialBackoff: true,
-  };
-  const client = jar ? createJarAxiosInstance(jar) : axiosInstance;
-
-  try {
-    return await withRetry(async () => {
-      const finalOptions = { ...axiosConfig };
-      if (config.CRAWL && config.CRAWL.RANDOM_USER_AGENT) {
-        finalOptions.headers = {
-          ...(axiosConfig.headers || {}),
-          'User-Agent': getRandomUserAgent(),
-        };
-      }
-      return (await client.get(url, finalOptions)).data;
-    }, retryOptions);
-  } catch (error) {
-    if (axios.isAxiosError(error)) {
-      throw createHttpError(error, `GET failed: ${url}`, { method: 'GET', options: sanitizeOptionsForError(options) });
-    }
-    throw error;
-  }
+  return requestWithRetry('GET', url, options, (client, cfg) => client.get(url, cfg));
 }
 
 /**
@@ -102,31 +114,7 @@ async function getWithRetry(url, options = {}) {
  * @returns {Promise<any>} response.data
  */
 async function postWithRetry(url, data, options = {}) {
-  const { retryCount, jar, ...axiosConfig } = /** @type {any} */ (options || {});
-  const retryOptions = {
-    maxRetries: RETRY_ATTEMPTS,
-    delayMs: RETRY_DELAY,
-    exponentialBackoff: true,
-  };
-  const client = jar ? createJarAxiosInstance(jar) : axiosInstance;
-
-  try {
-    return await withRetry(async () => {
-      const finalOptions = { ...axiosConfig };
-      if (config.CRAWL && config.CRAWL.RANDOM_USER_AGENT) {
-        finalOptions.headers = {
-          ...(axiosConfig.headers || {}),
-          'User-Agent': getRandomUserAgent(),
-        };
-      }
-      return (await client.post(url, data, finalOptions)).data;
-    }, retryOptions);
-  } catch (error) {
-    if (axios.isAxiosError(error)) {
-      throw createHttpError(error, `POST failed: ${url}`, { method: 'POST', options: sanitizeOptionsForError(options) });
-    }
-    throw error;
-  }
+  return requestWithRetry('POST', url, options, (client, cfg) => client.post(url, data, cfg));
 }
 
 module.exports = {

@@ -42,7 +42,10 @@ export class CrawlError extends Error {
   }
 
   isRetryable() {
-    return ['network', 'rate_limit', 'server'].includes(this.type);
+    // 408/429를 제외한 4xx는 같은 요청을 반복해도 결과가 바뀌지 않는다.
+    const status = this.metadata?.status;
+    if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) return false;
+    return ['network', 'rate_limit', 'server', 'timeout', 'connection'].includes(this.type);
   }
 }
 

@@ -22,6 +22,8 @@ export interface CommentItem {
 
 export interface Comments {
   totalCount: number;
+  /** 추가 댓글 페이지를 일부 받지 못했을 때만 true */
+  incomplete?: boolean;
   items: CommentItem[];
 }
 
@@ -204,6 +206,15 @@ export interface MobilePostImage {
   contentType: string;
 }
 
+/** 페이지에 걸린 Cloudflare Turnstile 보안 확인 정보 */
+export interface TurnstileChallenge {
+  type: 'turnstile';
+  siteKey?: string;
+  action?: string;
+  /** 사용자가 브라우저에서 보안 확인을 완료해야 하는 페이지 */
+  pageUrl: string;
+}
+
 export interface MobileCreatePostOptions {
   galleryId: string;
   subject: string;
@@ -220,6 +231,8 @@ export interface MobileCreatePostOptions {
   images?: MobilePostImage[];
   /** Add the DCInside logo and author nickname to attached images. Defaults to false. */
   signmark?: boolean;
+  /** Turnstile token issued to the user by the write page in a real browser. */
+  turnstileToken?: string;
 }
 
 export interface MobileCreatePostResult {
@@ -231,6 +244,8 @@ export interface MobileCreatePostResult {
   responseStatus: number;
   /** CDN URLs inserted into the post body after image upload. */
   imageUrls?: string[];
+  /** Set when the pre-submit check rejected the post on a page protected by Turnstile. */
+  challenge?: TurnstileChallenge;
 }
 
 export interface MobileDeletePostOptions {
@@ -258,6 +273,8 @@ export interface MobileCreateCommentOptions {
   password?: string;
   captchaCode?: string;
   captchaKey?: string;
+  /** Turnstile token issued to the user by the post page in a real browser. */
+  turnstileToken?: string;
   useGallNickname?: boolean;
   userAgent?: string;
   proxy?: ProxyConfig;
@@ -270,6 +287,8 @@ export interface MobileCreateCommentResult {
   responseStatus: number;
   captchaKey?: string;
   captchaImageUrl?: string;
+  /** Set when the comment was rejected on a page protected by Turnstile. */
+  challenge?: TurnstileChallenge;
   finalHtml?: string;
   raw?: any;
 }

@@ -25,6 +25,8 @@ declare module "@gurumnyang/dcinside.js" {
    */
   export interface Comments {
     totalCount: number;
+    /** 추가 댓글 페이지를 일부 받지 못했을 때만 true */
+    incomplete?: boolean;
     items: Array<{
       parent: string;
       id: string;
@@ -127,6 +129,14 @@ declare module "@gurumnyang/dcinside.js" {
     includeSource?: boolean;
   }
 
+  /** 페이지에 걸린 Cloudflare Turnstile 보안 확인 정보 */
+  export interface TurnstileChallenge {
+    type: 'turnstile';
+    siteKey?: string;
+    action?: string;
+    pageUrl: string;
+  }
+
   /** 모바일 댓글 작성 옵션 */
   export interface MobileCreateCommentOptions {
     galleryId: string;
@@ -137,6 +147,8 @@ declare module "@gurumnyang/dcinside.js" {
     password?: string;
     captchaCode?: string;
     captchaKey?: string;
+    /** 사용자가 브라우저에서 보안 확인을 마치고 받은 Turnstile 토큰 */
+    turnstileToken?: string;
     useGallNickname?: boolean;
     userAgent?: string;
     proxy?: ProxyConfig;
@@ -150,6 +162,7 @@ declare module "@gurumnyang/dcinside.js" {
     responseStatus: number;
     captchaKey?: string;
     captchaImageUrl?: string;
+    challenge?: TurnstileChallenge;
     finalHtml?: string;
     raw?: any;
   }

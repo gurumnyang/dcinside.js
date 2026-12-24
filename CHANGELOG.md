@@ -2,6 +2,14 @@
 
 모든 눈에 띄는 변경 사항은 이 파일에 기록합니다.
 
+## [Unreleased]
+- fix: `getPost()`/`getPosts()`가 최신 댓글 100개만 반환하던 문제 수정 (나머지 페이지를 이어서 수집, 일부 실패 시 `comments.incomplete: true`)
+- fix: `deleteComment()`가 `{ "result": false }` 응답을 성공으로 반환하던 문제 수정
+- fix: `createPost()`가 사전검사(`w_filter`) 거절을 무시하고 제출하던 문제 수정
+- fix: 403/404 등 재시도해도 소용없는 4xx 응답은 즉시 실패 처리
+- fix: `retryCount: 0`이 무시되고 POST 요청에 `retryCount`가 적용되지 않던 문제 수정
+- feat: Turnstile 보안 확인 감지(`challenge`) 및 `turnstileToken` 옵션 추가 (`createPost`, `createComment`)
+
 ## [1.15.1] - 2026-07-27
 - fix: 체크하지 않은 이미지 서명 필드가 자동 전송되던 문제 수정
 - feat: `createPost()`에 기본값 `false`인 `signmark` 옵션 추가

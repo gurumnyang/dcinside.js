@@ -16,8 +16,9 @@ import {
   createMobileClient,
   findBlockOrConKey,
   getWithRedirect,
-  parseRedirectFromHtml,
 } from '../post/mobileCommon';
+import { parseDeleteResponse } from '../post/deleteResponse';
+import { TURNSTILE_FIELD, findTurnstileChallenge } from '../post/turnstile';
 
 const COMMENT_WRITE_ENDPOINT = `${WRITE_BASE_URL}/ajax/comment-write`;
 const COMMENT_ACCESS_TOKEN = 'com_submit';
@@ -80,6 +81,7 @@ export async function createMobileComment(
     userAgent,
     captchaCode,
     captchaKey,
+    turnstileToken,
     useGallNickname,
     proxy,
   } = options || ({} as MobileCreateCommentOptions);
@@ -207,6 +209,7 @@ export async function createMobileComment(
     params.set('captcha_code', captchaCode);
     params.set('rand_code', resolvedCaptchaKey);
   }
+  if (turnstileToken) params.set(TURNSTILE_FIELD, turnstileToken);
 
   // 4단계: 완성된 폼 데이터를 /ajax/comment-write로 전송
   const commentRes = await client.post(COMMENT_WRITE_ENDPOINT, params.toString(), {
@@ -241,6 +244,7 @@ export async function createMobileComment(
       responseStatus: commentRes.status,
       captchaKey: nextCaptchaKey,
       captchaImageUrl: nextCaptchaUrl,
+      challenge: findTurnstileChallenge(html, postUrl),
       raw: typeof parsed === 'object' ? parsed : undefined,
       finalHtml: typeof responseData === 'string' ? responseData : undefined,
     };
@@ -319,8 +323,7 @@ export async function deleteMobileComment(
   });
 
   const responseHtml = deleteRes.data as string | undefined;
-  const { message } = parseRedirectFromHtml(responseHtml || '');
-  const success = deleteRes.status >= 200 && deleteRes.status < 400 && (!message || /삭제되었습니다|완료/.test(message));
+  const { success, message } = parseDeleteResponse(deleteRes.status, deleteRes.data);
 
   return {
     success,

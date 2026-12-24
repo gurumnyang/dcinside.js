@@ -21,6 +21,8 @@ import {
   findBlockOrConKey,
   parseRedirectFromHtml,
 } from './mobileCommon';
+import { parseDeleteResponse } from './deleteResponse';
+import { TURNSTILE_FIELD, findTurnstileChallenge } from './turnstile';
 
 function imageHostForGallery(galleryId: string) {
   const first = String(galleryId || '').replace(/^mi\$/, '').replace(/^pr\$/, '').charAt(0);
@@ -166,6 +168,7 @@ export async function createMobilePost(options: MobileCreatePostOptions): Promis
     extraFields,
     images,
     signmark = false,
+    turnstileToken,
   } = options;
 
   if (!galleryId) throw new Error('galleryId는 필수입니다.');
@@ -265,6 +268,7 @@ export async function createMobilePost(options: MobileCreatePostOptions): Promis
   // 명시적으로 signmark=true인 경우에만 활성화합니다.
   delete fields.add_watermark;
   if (signmark) fields.add_watermark = '1';
+  if (turnstileToken) fields[TURNSTILE_FIELD] = turnstileToken;
 
   const resolvedNickname = nickname || fields.gall_nickname || fields.user_id || '';
   if (resolvedNickname && !usingLogin) {
@@ -294,11 +298,24 @@ export async function createMobilePost(options: MobileCreatePostOptions): Promis
     is_mini: '0',
     is_person: '0',
   });
+  if (turnstileToken) filterPayload.set(TURNSTILE_FIELD, turnstileToken);
 
   const filterRes = await client.post(`${WRITE_BASE_URL}/ajax/w_filter`, filterPayload.toString(), {
     headers: ajaxHeaders,
     validateStatus: status => status >= 200 && status < 400,
   });
+
+  // 금지 단어, IP 차단, 보안 확인(Turnstile) 등으로 사전검사에서 거절되면 브라우저와 동일하게 제출하지 않습니다.
+  const filterResult = filterRes.data?.result;
+  if (filterResult === false || filterResult === 0 || filterResult === '0') {
+    return {
+      success: false,
+      message: filterRes.data.cause || '게시글 사전검사에서 거절되었습니다.',
+      responseStatus: filterRes.status,
+      imageUrls,
+      challenge: findTurnstileChallenge(writePage.data as string, writeUrl),
+    };
+  }
 
   const blockKey = findBlockOrConKey(filterRes.data);
   if (blockKey) fields.Block_key = blockKey;
@@ -442,30 +459,7 @@ export async function deleteMobilePost(options: MobileDeletePostOptions): Promis
 
   const responseHtml = deleteRes.data as string | undefined;
 
-  let success = deleteRes.status >= 200 && deleteRes.status < 400;
-  let message: string | undefined;
-
-  if (responseHtml) {
-    const trimmed = responseHtml.trim();
-    if (trimmed.startsWith('{')) {
-      try {
-        const json = JSON.parse(trimmed);
-        if (typeof json.result !== 'undefined') {
-          success = Boolean(json.result);
-        }
-        message = json.cause || json.message || message;
-      } catch (err) {
-        // fall back to HTML parsing
-      }
-    }
-    if (!message) {
-      const parsed = parseRedirectFromHtml(responseHtml);
-      message = parsed.message;
-      if (parsed.message && !/삭제되었습니다|완료/.test(parsed.message)) {
-        success = false;
-      }
-    }
-  }
+  const { success, message } = parseDeleteResponse(deleteRes.status, deleteRes.data);
 
   return {
     success,
