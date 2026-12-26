@@ -28,3 +28,9 @@ AGENTS.md
 # Environment files
 .env
 .env.*
+
+# Private research and unpublished root documents
+/research/
+/*.md
+!/README.md
+!/CHANGELOG.md

@@ -3,6 +3,73 @@ import type { AxiosProxyConfig } from 'axios';
 
 declare module "@gurumnyang/dcinside.js" {
   export type ProxyConfig = false | AxiosProxyConfig;
+
+  export interface AppDeviceCredentials {
+    androidId?: string;
+    securityToken?: string;
+    fid?: string;
+    refreshToken?: string;
+    clientToken: string;
+    appId?: string | null;
+    appIdIssuedAt?: number | null;
+  }
+
+  /** 앱 본문 응답에는 댓글 수만 포함되며 목록은 getComments()로 조회한다. */
+  export type AppPost = Omit<Post, 'comments'> & {
+    commentCount?: number;
+  };
+
+  export interface AppApiClientOptions {
+    credentials?: AppDeviceCredentials;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    appIdSettleMs?: number;
+  }
+
+  export interface AppCaptchaAnswer { key: string; code: string; }
+  export interface AppCreatePostOptions {
+    galleryId: string;
+    subject: string;
+    content: string;
+    nickname?: string;
+    password?: string;
+    headText?: { no: number; name: string };
+    captcha?: AppCaptchaAnswer;
+    validateOnly?: boolean;
+  }
+  export interface AppDeletePostOptions { galleryId: string; postId: string | number; password?: string; }
+  export interface AppCreateCommentOptions {
+    galleryId: string;
+    postId: string | number;
+    content: string;
+    nickname?: string;
+    password?: string;
+    captcha?: AppCaptchaAnswer;
+  }
+  export interface AppDeleteCommentOptions {
+    galleryId: string;
+    postId: string | number;
+    commentId: string | number;
+    password?: string;
+  }
+
+  export class AppApiClient {
+    constructor(options?: AppApiClientOptions);
+    useAnonymous(nickname: string, password: string): this;
+    clearAnonymous(): this;
+    exportCredentials(): AppDeviceCredentials | null;
+    ensureAppId(): Promise<string>;
+    refreshAppId(): Promise<string>;
+    getPostList(options: { galleryId: string; page: number; boardType?: 'all' | 'recommend' | 'notice' }): Promise<PostInfo[]>;
+    getPost(options: { galleryId: string; postNo: string | number; extractImages?: boolean; includeImageSource?: boolean }): Promise<AppPost | null>;
+    getComments(options: { galleryId: string; postId: string | number; page?: number; allPages?: boolean }): Promise<Comments>;
+    createPost(options: AppCreatePostOptions): Promise<MobileCreatePostResult>;
+    deletePost(options: AppDeletePostOptions): Promise<MobileDeletePostResult>;
+    createComment(options: AppCreateCommentOptions): Promise<MobileCreateCommentResult>;
+    deleteComment(options: AppDeleteCommentOptions): Promise<MobileDeleteCommentResult>;
+  }
+
+  export function createAppClient(options?: AppApiClientOptions): AppApiClient;
   /**
    * 게시글 데이터 타입
    */
@@ -136,6 +203,20 @@ declare module "@gurumnyang/dcinside.js" {
     action?: string;
     pageUrl: string;
   }
+
+  export interface MobilePostImage { data: Buffer; filename: string; contentType: string; }
+  export interface MobileCreatePostResult {
+    success: boolean;
+    postId?: string;
+    redirectUrl?: string;
+    message?: string;
+    finalHtml?: string;
+    responseStatus: number;
+    imageUrls?: string[];
+    challenge?: TurnstileChallenge;
+  }
+  export interface MobileDeletePostResult { success: boolean; message?: string; finalHtml?: string; responseStatus: number; }
+  export interface MobileDeleteCommentResult { success: boolean; message?: string; finalHtml?: string; responseStatus: number; }
 
   /** 모바일 댓글 작성 옵션 */
   export interface MobileCreateCommentOptions {

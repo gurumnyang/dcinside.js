@@ -8,10 +8,11 @@
     "prestart": "npm run build",
     "start": "node dist/src/cli/entry.js",
     "test": "jest",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json",
     "prepare": "npm run build",
-    "tui": "node dist/src/cli/terminal.js"
+    "tui": "node dist/src/cli/terminal.js",
+    "tui:app": "npm run build && node dist/src/cli/appTui.js"
   },
   "keywords": [
     "dcinside",
@@ -53,6 +54,7 @@
   },
   "files": [
     "dist/**/*",
+    "types.d.ts",
     "LICENSE"
   ]
 }

@@ -206,6 +206,71 @@ export interface MobilePostImage {
   contentType: string;
 }
 
+/** 앱 API의 기기 인증값. 안전한 저장소에 보관하고 로그에 출력하지 마세요. */
+export interface AppDeviceCredentials {
+  androidId?: string;
+  securityToken?: string;
+  fid?: string;
+  refreshToken?: string;
+  clientToken: string;
+  appId?: string | null;
+  appIdIssuedAt?: number | null;
+}
+
+/** 앱 본문 응답에는 댓글 수만 포함되며 목록은 getComments()로 조회한다. */
+export type AppPost = Omit<Post, 'comments'> & {
+  commentCount?: number;
+};
+
+export interface AppApiClientOptions {
+  credentials?: AppDeviceCredentials;
+  /** 테스트나 별도 네트워크 구성이 필요할 때 사용할 fetch 구현. */
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  /** 새 app_id 발급 뒤 글쓰기 호스트에 보내기 전 대기 시간. 기본 5500ms. */
+  appIdSettleMs?: number;
+}
+
+export interface AppCaptchaAnswer {
+  key: string;
+  code: string;
+}
+
+/** 앱 API의 본문은 일반 텍스트로 취급합니다. */
+export interface AppCreatePostOptions {
+  galleryId: string;
+  subject: string;
+  content: string;
+  nickname?: string;
+  password?: string;
+  headText?: { no: number; name: string };
+  captcha?: AppCaptchaAnswer;
+  /** 실제 게시물을 만들지 않고 서버의 validate 모드만 호출합니다. */
+  validateOnly?: boolean;
+}
+
+export interface AppDeletePostOptions {
+  galleryId: string;
+  postId: string | number;
+  password?: string;
+}
+
+export interface AppCreateCommentOptions {
+  galleryId: string;
+  postId: string | number;
+  content: string;
+  nickname?: string;
+  password?: string;
+  captcha?: AppCaptchaAnswer;
+}
+
+export interface AppDeleteCommentOptions {
+  galleryId: string;
+  postId: string | number;
+  commentId: string | number;
+  password?: string;
+}
+
 /** 페이지에 걸린 Cloudflare Turnstile 보안 확인 정보 */
 export interface TurnstileChallenge {
   type: 'turnstile';

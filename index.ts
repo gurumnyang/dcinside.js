@@ -4,6 +4,7 @@ const { delay, getRandomUserAgent } = require('./src/util');
 const autocomplete = require('./src/autocomplete');
 const searchModule = require('./src/search');
 const auth = require('./src/auth');
+import { AppApiClient } from './src/app/client';
 import type {
   AutocompleteOptions,
   GetPostListOptions,
@@ -30,6 +31,7 @@ import type {
   ChangePostHeadTextOptions,
   ChangePostHeadTextResult,
   SearchOptions,
+  AppApiClientOptions,
 } from './src/types';
 
 async function getPostList({ page, galleryId, boardType = 'all', jar, proxy }: GetPostListOptions): Promise<PostInfo[]> {
@@ -109,6 +111,10 @@ async function changePostHeadText(options: ChangePostHeadTextOptions): Promise<C
   return scraper.changePostHeadText(options);
 }
 
+function createAppClient(options: AppApiClientOptions = {}): AppApiClient {
+  return new AppApiClient(options);
+}
+
 export = {
   getPostList,
   getPost,
@@ -126,6 +132,8 @@ export = {
   bumpPost,
   getGalleryHeadTexts,
   changePostHeadText,
+  createAppClient,
+  AppApiClient,
   getPostNumbers: getPostList,
   delay,
   getRandomUserAgent,

@@ -137,6 +137,67 @@ const dc = require('@gurumnyang/dcinside.js');
 > 댓글을 제거하려면 `await dc.deleteComment({ galleryId: 'dragonlake', postId: 글번호, commentId: 댓글번호, jar: login.jar });` 형태로 호출하면 됩니다.
 > 댓글을 작성하려면 `await dc.createComment({ galleryId: 'dragonlake', postId: 글번호, content: '댓글 내용', jar: login.jar });` 형태로 호출하면 됩니다. 게스트는 `nickname`, `password`, `captchaCode`를 함께 전달하세요.
 
+### 안드로이드 앱 API 클라이언트
+
+Node.js 18 이상에서는 별도 앱 API 클라이언트를 만들 수 있습니다. 첫 요청에서 기기 토큰과 `app_id`를 발급하고, `app_id`는 약 11시간 재사용합니다. 현재 이 경로의 쓰기 기능은 익명 텍스트 글과 댓글을 대상으로 합니다.
+
+```javascript
+const dc = require('@gurumnyang/dcinside.js');
+
+(async () => {
+  const app = dc.createAppClient();
+  const list = await app.getPostList({ galleryId: 'programming', page: 1 });
+  const post = await app.getPost({ galleryId: 'programming', postNo: list[0].id });
+  // 댓글이 필요한 경우에만 별도로 조회합니다.
+  if (post) {
+    const comments = await app.getComments({ galleryId: 'programming', postId: post.postNo });
+    console.log(comments.items);
+  }
+
+  app.useAnonymous(process.env.DC_NICKNAME, process.env.DC_POST_PASSWORD);
+  const validation = await app.createPost({
+    galleryId: 'programming',
+    subject: '제목',
+    content: '일반 텍스트 본문',
+    validateOnly: true, // 게시하지 않고 입력만 검증
+  });
+
+  // 실제 작성 시 validateOnly를 생략합니다.
+  // const write = await app.createPost({ galleryId: 'programming', subject: '제목', content: '본문' });
+  // if (write.success && write.postId) {
+  //   const comment = await app.createComment({ galleryId: 'programming', postId: write.postId, content: '댓글' });
+  //   if (comment.success && comment.commentId) await app.deleteComment({ galleryId: 'programming', postId: write.postId, commentId: comment.commentId });
+  //   await app.deletePost({ galleryId: 'programming', postId: write.postId });
+  // }
+})().catch(console.error);
+```
+
+저장소에서 바로 실행하는 데모는 다음과 같습니다. 기본 실행과 `--read`는 조회만 합니다. `--validate`는 글쓰기 입력을 검사하지만 공개 글을 만들지 않습니다.
+
+```bash
+npm run build
+node examples/app-api-demo.js --read
+node examples/app-api-demo.js --validate
+DC_APP_GALLERY=programming DC_APP_POST_NO=2946074 node examples/app-api-demo.js --read
+```
+
+데모는 기기 인증값을 `~/.local/share/dcinside-js-validation/device-credentials.json`에 권한 0600으로 저장해 재사용합니다.
+
+앱의 `app.getPost()`는 본문만 조회합니다. 반환값은 `AppPost | null`이며, 서버가 제공한 댓글 수는 `post.commentCount`에 담깁니다. 댓글 목록은 `app.getComments()`로 별도 조회합니다. 기본값은 한 페이지이며 전체 조회가 필요하면 `allPages: true`를 지정하세요. 기존 웹 API의 `dc.getPost()`는 그대로 `post.comments`를 반환합니다.
+
+`app.deletePost()`와 `app.deleteComment()`는 삭제 요청을 한 번만 보냅니다. 인증 거절 응답도 자동으로 재전송하지 않고 호출자에게 반환합니다.
+
+`exportCredentials()` 결과를 안전한 저장소에 보관해 다음 실행의 `createAppClient({ credentials })`에 넘기면 기기 토큰을 재사용할 수 있습니다. 토큰과 익명 비밀번호는 로그에 출력하지 마세요.
+
+TypeScript에서 옵션 타입은 `import type { AppApiClientOptions, AppCreatePostOptions } from '@gurumnyang/dcinside.js/types'`로 가져옵니다.
+
+새 앱 ID로 글을 쓸 때는 서버 반영 시간을 기다립니다. 로그인 계정과 이미지 첨부는 이 클라이언트에서 아직 지원하지 않으며, CAPTCHA가 요구되는 조건도 검증되지 않았습니다.
+
+`app.createPost()`와 `app.createComment()`는 등록 요청을 한 번만 보냅니다. `validateOnly: true`를 지정하면 글을 게시하지 않고 입력 검증만 한 번 요청합니다. 작성 전후에 목록을 조회하거나 자동으로 재전송하지 않습니다.
+
+- 서버가 성공 응답에서 번호를 생략하면 `success`는 `true`이고 `postId` 또는 `commentId`는 `undefined`입니다.
+- 응답을 받지 못하면 `success`는 `false`이고 `responseStatus`는 `0`입니다. 이미 게시됐을 수 있으므로 호출하는 쪽에서 게시 여부를 확인하고 재시도를 결정하세요.
+
 #### 보안 확인(Cloudflare Turnstile)
 
 DCInside의 글쓰기·댓글 페이지에는 Turnstile 보안 확인이 걸려 있습니다. 토큰 없이 요청해 거절되면 글을 제출하지 않고 `success: false`와 함께 서버 메시지와 `challenge`를 반환합니다.
@@ -238,13 +299,19 @@ const changed = await dc.changePostHeadText({
 
 ## 터미널 브라우저(TUI)
 
-간단한 터미널 UI로 게시판 열람, 글 조회, 검색을 사용할 수 있습니다.
+### 기본 TUI
 
 ```bash
 npm run tui
 ```
 
-메뉴에서 게시판 목록 열람(페이지 이동), 통합검색(정확도/최신), 글 바로 조회(갤ID/번호)를 지원합니다.
+### 앱 API TUI
+
+안드로이드 앱 API 기반 TUI
+
+```bash
+npm run tui:app -- --gallery programming
+```
 
 ### User-Agent 관련 유틸리티 함수
 
