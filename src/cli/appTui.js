@@ -5,6 +5,8 @@ const readline = require('node:readline');
 const cheerio = require('cheerio');
 
 const FILTERS = ['all', 'recommend', 'notice'];
+const PROMPT_LIMIT = 500;
+const graphemes = new Intl.Segmenter('ko', { granularity: 'grapheme' });
 const DEFAULT_CREDENTIALS_DIR = path.join(os.homedir(), '.local/share/dcinside-js-validation');
 const DEFAULT_CREDENTIALS_FILE = path.join(DEFAULT_CREDENTIALS_DIR, 'device-credentials.json');
 
@@ -37,6 +39,31 @@ function charWidth(char) {
 }
 
 function widthOf(value) { return [...String(value)].reduce((sum, char) => sum + charWidth(char), 0); }
+
+function exceedsPromptLimit(value) {
+  if (value.length <= PROMPT_LIMIT) return false;
+  let count = 0;
+  for (const _ of graphemes.segment(value)) {
+    if (++count > PROMPT_LIMIT) return true;
+  }
+  return false;
+}
+
+/** 커서가 있는 입력 끝부터 화면에 맞춘다. 비밀번호는 글자마다 점 하나만 표시한다. */
+function promptTail({ value, mask }, width) {
+  const parts = graphemes.segment(value);
+  let tail = '';
+  let end = value.length;
+  while (end > 0) {
+    const { segment, index } = parts.containing(end - 1);
+    const text = mask ? '•' : segment;
+    width -= widthOf(text);
+    if (width < 0 || (width === 0 && index > 0)) return `…${tail}`;
+    tail = text + tail;
+    end = index;
+  }
+  return tail;
+}
 
 function fit(value, width) {
   if (width <= 0) return '';
@@ -149,6 +176,7 @@ class AppTui {
     this.busy = false;
     this.requestId = 0;
     this.prompt = null;
+    this.pasting = false;
     this.help = false;
     this.closed = false;
   }
@@ -170,7 +198,8 @@ class AppTui {
       this.output.on('resize', this.onResizeBound);
       process.on('SIGINT', this.onSignalBound);
       process.on('SIGTERM', this.onSignalBound);
-      this.output.write('\x1b[?1049h\x1b[?25l');
+      // 2004: 붙여넣기를 직접 입력과 구분해 paste-start/paste-end로 받는다.
+      this.output.write('\x1b[?1049h\x1b[?25l\x1b[?2004h');
       this.render();
       void this.loadList();
     });
@@ -187,7 +216,7 @@ class AppTui {
     process.removeListener('SIGTERM', this.onSignalBound);
     this.input.setRawMode(Boolean(this.wasRaw));
     this.input.pause();
-    this.output.write('\x1b[?25h\x1b[?1049l');
+    this.output.write('\x1b[?2004l\x1b[?25h\x1b[?1049l');
     this.resolve();
   }
 
@@ -348,17 +377,34 @@ class AppTui {
 
   handlePrompt(str, key) {
     if (key.name === 'escape') { this.prompt = null; this.render(); return; }
-    if (key.name === 'backspace') this.prompt.value = this.prompt.value.slice(0, -1);
-    else if (key.name === 'return' || key.name === 'enter') {
+    if (key.name === 'backspace') {
+      const { value } = this.prompt;
+      const last = graphemes.segment(value).containing(value.length - 1);
+      if (last) this.prompt.value = value.slice(0, last.index);
+    } else if (key.name === 'return' || key.name === 'enter') {
       const { value, submit, mask } = this.prompt;
+      if (exceedsPromptLimit(value)) { this.render(); return; }
       this.prompt = null;
       submit(mask ? value : value.trim());
       this.render();
       return;
-    } else if (!key.ctrl && !key.meta && str && !/[\x00-\x1f\x7f]/.test(str) && this.prompt.value.length < 500) {
-      this.prompt.value += str;
-    }
+    } else if (!key.ctrl && !key.meta) this.insertText(str);
     this.render();
+  }
+
+  /** 붙여넣은 줄바꿈은 제출로 처리하지 않는다. 한 줄 입력은 공백으로 잇고 비밀번호에서는 뺀다. */
+  handlePaste(str, key) {
+    if (!this.prompt) return;
+    const { value, mask } = this.prompt;
+    if (key.name === 'return' || key.name === 'enter' || key.name === 'tab') {
+      if (!mask && value && !value.endsWith(' ')) this.insertText(' ');
+      return;
+    }
+    if (!key.ctrl && !key.meta) this.insertText(str);
+  }
+
+  insertText(str) {
+    if (str && !/[\x00-\x1f\x7f]/.test(str)) this.prompt.value += str;
   }
 
   needWriter() {
@@ -407,6 +453,8 @@ class AppTui {
     this.render();
     try {
       const check = await this.app.createPost({ galleryId: this.galleryId, subject, content, validateOnly: true });
+      // 검증하는 동안 종료했으면 게시하지 않는다.
+      if (this.closed) return;
       if (!check.success) { this.message = `글쓰기 거절: ${oneLine(check.message)}`; return; }
       this.message = '글을 게시하는 중...';
       this.render();
@@ -490,6 +538,9 @@ class AppTui {
   onKey(str, key) {
     if (this.closed) return;
     if (key.ctrl && key.name === 'c') { this.close(); return; }
+    if (key.name === 'paste-start') { this.pasting = true; return; }
+    if (key.name === 'paste-end') { this.pasting = false; this.render(); return; }
+    if (this.pasting) { this.handlePaste(str, key); return; }
     if (this.prompt) { this.handlePrompt(str, key); return; }
     if (str === 'q') { this.close(); return; }
     if (this.help) { this.help = false; this.render(); return; }
@@ -686,8 +737,11 @@ class AppTui {
       lines.push('j/k 스크롤 · c 댓글 · a 댓글쓰기 · d 글삭제 · x 댓글삭제 · L 로그인 · b · q');
     }
     if (this.prompt) {
-      const value = this.prompt.mask ? '•'.repeat([...this.prompt.value].length) : this.prompt.value;
-      lines[lines.length - 1] = `> ${this.prompt.label}: ${fit(value, Math.max(1, width - widthOf(this.prompt.label) - 5))}█`;
+      if (exceedsPromptLimit(this.prompt.value)) {
+        lines[lines.length - 2] = `${PROMPT_LIMIT}자 초과 · 줄이거나 Esc로 취소`;
+      }
+      const available = Math.max(1, width - widthOf(this.prompt.label) - 6);
+      lines[lines.length - 1] = `> ${this.prompt.label}: ${promptTail(this.prompt, available)}█`;
     }
     const screen = lines.slice(0, height).map(line => clipLine(line, width - 1)).join('\n');
     this.output.write(`\x1b[H\x1b[2J${screen}\x1b[J`);

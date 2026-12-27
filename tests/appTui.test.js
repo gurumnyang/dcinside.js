@@ -1,4 +1,22 @@
+const { PassThrough } = require('node:stream');
 const { AppTui, clean, displayComment, parseArgs } = require('../src/cli/appTui');
+
+/** 실제 키 입력 파서를 거치도록 가짜 터미널에서 TUI를 시작한다. */
+async function startTui(app) {
+  const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: jest.fn() });
+  const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+  const write = jest.spyOn(output, 'write').mockReturnValue(true);
+  const tui = new AppTui({
+    getAccount: () => ({ userId: 'member' }),
+    getPostList: jest.fn().mockResolvedValue([]),
+    ...app,
+  }, { galleryId: 'programming', page: 1, input, output });
+  tui.rememberCredentials = jest.fn();
+  const finished = tui.start();
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  await settle();
+  return { tui, write, finished, settle, type: async text => { input.write(text); await settle(); } };
+}
 
 test('TUI는 원격 문장의 터미널 제어 문자와 방향 제어 문자를 제거한다', () => {
   expect(clean('안녕\x1b[31m\u202e위험')).toBe('안녕[31m위험');
@@ -104,6 +122,114 @@ test('TUI는 검증 후 글을 한 번만 보내고 응답이 없으면 목록 �
   expect(createPost.mock.calls[0][0].validateOnly).toBe(true);
   expect(createPost.mock.calls[1][0].validateOnly).toBeUndefined();
   expect(tui.message).toContain('글 목록을 확인');
+});
+
+test('글쓰기 검증 중에 종료하면 글을 게시하지 않는다', async () => {
+  let finishCheck;
+  const createPost = jest.fn(() => new Promise(resolve => { finishCheck = resolve; }));
+  const { tui, type, finished, settle } = await startTui({ createPost });
+
+  await type('w');
+  await type('제목\r');
+  await type('본문\r');
+  expect(createPost).toHaveBeenCalledTimes(1);
+  await type('q');
+  await finished;
+  finishCheck({ success: true, responseStatus: 200 });
+  await settle();
+
+  expect(tui.closed).toBe(true);
+  expect(createPost).toHaveBeenCalledTimes(1);
+  expect(createPost.mock.calls[0][0].validateOnly).toBe(true);
+});
+
+test('여러 줄을 붙여넣어도 직접 Enter를 누르기 전에는 댓글을 보내지 않는다', async () => {
+  const createComment = jest.fn().mockResolvedValue({ success: false, responseStatus: 200, message: '거절' });
+  const { tui, type, finished, write } = await startTui({ createComment });
+  expect(write.mock.calls.flat().join('')).toContain('\x1b[?2004h');
+  Object.assign(tui, { view: 'post', postNo: '42', post: { title: '제목', content: '본문' } });
+
+  await type('a');
+  await type('\x1b[200~first line\r\nsecond quick 😀\nthird\r\x1b[201~');
+  expect(createComment).not.toHaveBeenCalled();
+  expect(tui.closed).toBe(false);
+  expect(tui.prompt.value).toBe('first line second quick 😀 third ');
+
+  await type('!\r');
+  expect(createComment).toHaveBeenCalledTimes(1);
+  expect(createComment.mock.calls[0][0].content).toBe('first line second quick 😀 third !');
+
+  await type('q');
+  await finished;
+  expect(write.mock.lastCall[0]).toContain('\x1b[?2004l');
+});
+
+test('입력창 밖에 붙여넣은 글자는 단축키로 실행하지 않고, 비밀번호의 줄바꿈은 뺀다', async () => {
+  const { tui, type, finished } = await startTui({});
+  await type('\x1b[200~w?q\r\x1b[201~');
+  expect(tui).toMatchObject({ closed: false, help: false, prompt: null });
+
+  tui.beginPrompt('계정 비밀번호', () => {}, true);
+  await type('\x1b[200~secret\r\n\x1b[201~');
+  expect(tui.prompt.value).toBe('secret');
+
+  await type('\x03');
+  await finished;
+});
+
+test('500자를 넘긴 댓글은 원문과 끝부분을 보여주고 길이를 줄이기 전에는 보내지 않는다', async () => {
+  const createComment = jest.fn().mockResolvedValue({ success: false, responseStatus: 200, message: '거절' });
+  const { tui, type, finished, write } = await startTui({ createComment });
+  try {
+    Object.assign(tui, { view: 'post', postNo: '42', post: { title: '제목' } });
+    const text = '가'.repeat(498) + '끝😀';
+    await type('a\x1b[200~' + text + '추가\x1b[201~');
+    expect(tui.prompt.value).toBe(text + '추가');
+    expect(write.mock.lastCall[0]).toContain('500자 초과');
+    expect(write.mock.lastCall[0]).toContain('끝😀추가');
+    await type('\r\r');
+    expect(createComment).not.toHaveBeenCalled();
+    expect(tui.prompt.value).toBe(text + '추가');
+    await type('\x7f\x7f');
+    expect(write.mock.lastCall[0]).not.toContain('500자 초과');
+    await type('\r');
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(createComment.mock.calls[0][0].content).toBe(text);
+  } finally {
+    tui.close();
+    await finished;
+  }
+});
+
+test('Backspace로 이모지와 조합 문자를 하나씩 지운 뒤 본문을 정상 제출한다', async () => {
+  const createPost = jest.fn().mockResolvedValue({ success: false, responseStatus: 200, message: '거절' });
+  const { tui, type, finished } = await startTui({ createPost });
+  try {
+    await type('w제목\r본문😀👩🏽‍💻e\u0301');
+    await type('\x7f\x7f');
+    expect(tui.prompt.value).toBe('본문😀');
+    await type('\x7f\r');
+    expect(createPost).toHaveBeenCalledTimes(1);
+    expect(createPost.mock.calls[0][0]).toMatchObject({ content: '본문', validateOnly: true });
+  } finally {
+    tui.close();
+    await finished;
+  }
+});
+
+test('마스킹 입력이 길어도 비밀번호를 노출하거나 잘라 보내지 않는다', () => {
+  const output = { columns: 40, rows: 12, write: jest.fn() };
+  const tui = new AppTui({}, { galleryId: 'programming', page: 1, output });
+  const submit = jest.fn();
+  tui.beginPrompt('계정 비밀번호', submit, true);
+  tui.handlePrompt('secret'.repeat(90), {});
+  tui.handlePrompt('\r', { name: 'return' });
+  expect(output.write.mock.lastCall[0]).toContain('500자 초과');
+  expect(output.write.mock.calls.flat().join('')).not.toContain('secret');
+  expect(submit).not.toHaveBeenCalled();
+  tui.handlePrompt('', { name: 'escape' });
+  expect(tui.prompt).toBeNull();
+  expect(output.write.mock.lastCall[0]).not.toContain('500자 초과');
 });
 
 test('TUI는 댓글 응답이 없으면 자동으로 재전송하지 않고 목록 확인을 안내한다', async () => {
