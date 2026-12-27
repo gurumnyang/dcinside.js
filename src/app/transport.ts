@@ -120,31 +120,37 @@ export async function requestApp(url: string, init: RequestInit = {}): Promise<R
   const body = init.method?.toUpperCase() === 'POST' ? await prepareAppPost(init.body) : undefined;
   let target = new URL(url);
   const origin = target.origin;
-  let lease: Awaited<ReturnType<typeof acquireH2>>;
-  try {
-    lease = await acquireH2(origin, init.signal);
-  } catch (error) {
-    if (!(error instanceof H2UnavailableError)) throw error;
-  }
+  let useH2 = true;
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    // 응답과 함께 GOAWAY가 올 수 있다. 다음 URL은 풀에서 사용 가능한 세션을 다시 받는다.
+    let lease: Awaited<ReturnType<typeof acquireH2>> = null;
+    if (useH2) {
+      try {
+        lease = await acquireH2(origin, init.signal);
+      } catch (error) {
+        if (!(error instanceof H2UnavailableError)) throw error;
+      }
+      useH2 = lease !== null;
+    }
 
-  try {
-    for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    let response: RawResponse;
+    try {
       init.signal?.throwIfAborted();
-      const response = lease
+      response = lease
         ? await sendH2(lease.session, target, init, body)
         : await sendH1(target, init, body);
-
-      const location = response.headers.location;
-      if (body || response.status < 300 || response.status >= 400 || !location) {
-        return asResponse(response);
-      }
-      target = new URL(location, target);
-      if (target.origin !== origin) throw new Error('앱 API가 다른 호스트로 리다이렉트했습니다.');
+    } finally {
+      lease?.release();
     }
-    throw new Error('앱 API 리다이렉트 횟수를 초과했습니다.');
-  } finally {
-    lease?.release();
+
+    const location = response.headers.location;
+    if (body || response.status < 300 || response.status >= 400 || !location) {
+      return asResponse(response);
+    }
+    target = new URL(location, target);
+    if (target.origin !== origin) throw new Error('앱 API가 다른 호스트로 리다이렉트했습니다.');
   }
+  throw new Error('앱 API 리다이렉트 횟수를 초과했습니다.');
 }
 
 const APP_POST_URLS = new Set([

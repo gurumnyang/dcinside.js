@@ -1,5 +1,6 @@
 import * as http2 from 'node:http2';
 import * as https from 'node:https';
+import type { Socket } from 'node:net';
 
 const IDLE_MS = 5 * 60 * 1000;
 
@@ -44,6 +45,12 @@ function create(origin: string): Entry {
   session.once('close', () => forget(origin, entry));
   session.once('goaway', () => {
     forget(origin, entry);
+    // 진행 중인 스트림이 끝나고 Node가 소켓에 FIN을 보낸 뒤에도 상대가 연결을
+    // 닫지 않을 수 있다. 이때는 프로세스 종료를 막지 않고 1초 뒤 정리한다.
+    session.socket.once('finish', function (this: Socket) {
+      this.unref();
+      this.setTimeout(1000, () => this.destroy());
+    });
     session.close();
   });
   sessions.set(origin, entry);
@@ -52,9 +59,21 @@ function create(origin: string): Entry {
 
 function release(origin: string, entry: Entry): void {
   entry.users--;
+  // 연결을 기다리다 취소한 경우 다음 요청은 새로 연결한다.
+  // 이미 같은 연결을 기다리는 요청은 마지막 사용자가 떠날 때까지 보호한다.
+  if (entry.session.connecting) {
+    forget(origin, entry);
+    if (entry.users === 0) entry.session.destroy();
+    return;
+  }
   if (entry.users !== 0) return;
+  if (entry.session.closed || entry.session.destroyed) return;
+  if (sessions.get(origin) !== entry) {
+    // 풀에서 제외된 뒤 뒤늦게 연결에 성공한 세션이다.
+    entry.session.close();
+    return;
+  }
   entry.session.unref();
-  if (sessions.get(origin) !== entry || entry.session.closed || entry.session.destroyed) return;
   entry.idle = setTimeout(() => {
     forget(origin, entry);
     entry.session.close();

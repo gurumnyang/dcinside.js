@@ -1,5 +1,7 @@
 const http = require('node:http');
 const http2 = require('node:http2');
+const net = require('node:net');
+const { once } = require('node:events');
 const { gzipSync } = require('node:zlib');
 const { requestApp } = require('../src/app/transport');
 const pool = require('../src/app/connection-pool');
@@ -72,13 +74,55 @@ test('Node 내장 전송은 거절 응답을 성공으로 바꾸지 않는다', 
   }
 });
 
-test('HTTP/2 우선 전송은 같은 호스트 리다이렉트와 gzip 응답을 처리한다', async () => {
+test('TLS 협상이 멈추면 기존 대기자는 유지하고 다음 요청은 새 연결을 연다', async () => {
+  const sockets = [];
+  const server = net.createServer(socket => {
+    sockets.push(socket);
+    socket.on('error', () => {});
+    socket.resume(); // TCP 연결만 수락하고 TLS 협상에는 답하지 않는다.
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `https://127.0.0.1:${server.address().port}/api/x`;
+  const first = new AbortController();
+  const shared = new AbortController();
+  try {
+    const connected = once(server, 'connection');
+    const a = requestApp(url, { signal: first.signal });
+    const b = requestApp(url, { signal: shared.signal }).catch(error => error);
+    await connected;
+    first.abort();
+    await expect(a).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].destroyed).toBe(false);
+
+    await expect(requestApp(url, { signal: AbortSignal.timeout(200) })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(sockets).toHaveLength(2);
+    expect(sockets[0].destroyed).toBe(false);
+    shared.abort();
+    await expect(b).resolves.toMatchObject({ name: 'AbortError' });
+
+    await expect(requestApp(url, { signal: AbortSignal.timeout(200) })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(sockets).toHaveLength(3);
+    expect(sockets[0].destroyed).toBe(true);
+    expect(sockets[1].destroyed).toBe(true);
+  } finally {
+    shared.abort();
+    closeAppConnections();
+    sockets.forEach(socket => socket.destroy());
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test.each([false, true])('HTTP/2 리다이렉트와 gzip 응답을 처리한다 (GOAWAY=%s)', async goaway => {
   const requests = [];
+  const sessions = new Set();
   const server = http2.createServer();
   server.on('stream', (stream, headers) => {
+    sessions.add(stream.session);
     requests.push({ path: headers[':path'], agent: headers['user-agent'], referer: headers.referer, encoding: headers['accept-encoding'] });
     if (headers[':path'] === '/api/redirect.php') {
       stream.respond({ ':status': 302, location: '/api/gall_list_new.php' });
+      if (goaway) stream.session.goaway(0, stream.id);
       stream.end();
     } else {
       stream.respond({ ':status': 200, 'content-type': 'application/json', 'content-encoding': 'gzip' });
@@ -87,17 +131,24 @@ test('HTTP/2 우선 전송은 같은 호스트 리다이렉트와 gzip 응답을
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
-    const response = await requestApp(`http://127.0.0.1:${server.address().port}/api/redirect.php`, {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const lease = await pool.acquireH2(origin);
+    const closed = once(lease.session, 'close');
+    lease.release();
+    const response = await requestApp(`${origin}/api/redirect.php`, {
       headers: { 'User-Agent': 'dcinside.app', Referer: 'http://www.dcinside.com' },
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ result: true });
+    expect(sessions.size).toBe(goaway ? 2 : 1);
+    if (goaway) await closed; // 서버가 먼저 소켓을 닫지 않아도 클라이언트가 정리해야 한다.
     expect(requests).toEqual([
       { path: '/api/redirect.php', agent: 'dcinside.app', referer: 'http://www.dcinside.com', encoding: 'gzip' },
       { path: '/api/gall_list_new.php', agent: 'dcinside.app', referer: 'http://www.dcinside.com', encoding: 'gzip' },
     ]);
   } finally {
     closeAppConnections();
+    for (const session of sessions) session.destroy();
     await new Promise(resolve => server.close(resolve));
   }
 });
