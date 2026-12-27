@@ -133,9 +133,10 @@ export = {
   getGalleryHeadTexts,
   changePostHeadText,
   createAppClient,
-  AppApiClient,
   getPostNumbers: getPostList,
   delay,
   getRandomUserAgent,
+  // Node는 ESM 이름 가져오기를 분석할 때 여기서 멈춘다. 새 export는 이 줄보다 위에 추가한다.
+  AppApiClient,
   raw: { ...scraper, ...autocomplete, ...searchModule, ...auth },
 };
