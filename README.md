@@ -196,6 +196,8 @@ readPost('programming', 2946074).catch(console.error);
 
 #### 데모
 
+[소스 저장소](https://github.com/GurumNyang/dcinside.js)를 복제하고 저장소 루트에서 `npm install`을 실행한 뒤 사용합니다.
+
 ```bash
 npm run build
 node examples/app-api-demo.js --read      # 조회
@@ -295,6 +297,8 @@ const changed = await dc.changePostHeadText({
 
 
 ## 터미널 브라우저(TUI)
+
+소스 저장소 루트에서 `npm install`을 실행한 뒤 다음 명령을 사용합니다.
 
 ```bash
 npm run tui                               # 웹 API

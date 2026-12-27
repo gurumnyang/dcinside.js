@@ -3,6 +3,12 @@
 모든 눈에 띄는 변경 사항은 이 파일에 기록합니다.
 
 ## [Unreleased]
+
+## [1.16.0] - 2026-12-28
+- `createAppClient()`와 `AppApiClient`로 안드로이드 앱 API를 사용할 수 있습니다. 글 목록·본문·원본 HTML 조회, 댓글 페이지 조회, 로그인, 글과 댓글 작성·삭제를 지원합니다. 계정 로그인과 계정 명의 쓰기는 모의 응답으로 검증했습니다.
+- 앱 API는 HTTP/2 연결을 재사용하며, 연결 협상이 멈추거나 서버가 연결 종료를 알리면 다음 요청에 새 연결을 사용합니다.
+- 앱 타입은 `@gurumnyang/dcinside.js/types`에서 가져올 수 있습니다. Node.js 지원 범위는 `^20.19.0 || >=22.12.0`입니다.
+- 소스 저장소에서 `npm run tui:app`으로 앱 터미널 브라우저를 실행할 수 있습니다.
 - fix: `getPost()`/`getPosts()`가 최신 댓글 100개만 반환하던 문제 수정 (나머지 페이지를 이어서 수집, 일부 실패 시 `comments.incomplete: true`)
 - fix: `deleteComment()`가 `{ "result": false }` 응답을 성공으로 반환하던 문제 수정
 - fix: `createPost()`가 사전검사(`w_filter`) 거절을 무시하고 제출하던 문제 수정
