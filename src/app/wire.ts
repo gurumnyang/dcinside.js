@@ -18,11 +18,17 @@ export function firstPacket(value: unknown): AppPacket {
 
 export async function readPacket(response: Response): Promise<AppPacket> {
   const text = (await response.text()).trim();
+  if (response.headers.get('cf-mitigated') === 'challenge') {
+    throw new AppApiError(`Cloudflare 보안 확인이 필요합니다. (HTTP ${response.status})`, response.status, 'cloudflare_challenge');
+  }
+  if (response.status === 403 && /Sorry, you have been blocked/i.test(text) && /Cloudflare/i.test(text)) {
+    throw new AppApiError('Cloudflare에서 앱 API 요청을 차단했습니다. (HTTP 403)', 403, 'cloudflare_block');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text.startsWith('(') && text.endsWith(')') ? text.slice(1, -1) : text);
   } catch {
-    throw new AppApiError('앱 API가 JSON 응답을 보내지 않았습니다.', response.status);
+    throw new AppApiError(`앱 API가 JSON 응답을 보내지 않았습니다. (HTTP ${response.status})`, response.status);
   }
   if (!response.ok) {
     const packet = firstPacket(parsed);

@@ -219,8 +219,25 @@ export interface AppDeviceCredentials {
 
 /** 앱 본문 응답에는 댓글 수만 포함되며 목록은 getComments()로 조회한다. */
 export type AppPost = Omit<Post, 'comments'> & {
+  /** includeRawHtml이 true이면 서버가 보낸 view_main.memo 원문을 포함한다. */
+  rawHtml?: string;
   commentCount?: number;
 };
+
+export interface AppGetCommentsOptions {
+  galleryId: string;
+  postId: string | number;
+  page?: number;
+  allPages?: boolean;
+  /** allPages에서만 사용하는 페이지 간 대기 시간(ms). 기본값 0. */
+  delayMs?: number;
+}
+
+export interface AppComments extends Comments {
+  hasNextPage: boolean;
+  /** 다음 한 페이지를 요청한다. 마지막 페이지에서는 요청 없이 null을 반환한다. */
+  nextPage(): Promise<AppComments | null>;
+}
 
 export interface AppApiClientOptions {
   credentials?: AppDeviceCredentials;
@@ -234,6 +251,24 @@ export interface AppApiClientOptions {
 export interface AppCaptchaAnswer {
   key: string;
   code: string;
+}
+
+/** 앱 계정 로그인. 비밀번호와 OTP는 클라이언트의 기기 인증 파일에 저장되지 않습니다. */
+export interface AppLoginOptions {
+  userId: string;
+  password: string;
+  otpCode?: string;
+  captcha?: AppCaptchaAnswer;
+}
+
+export interface AppLoginResult {
+  success: boolean;
+  responseStatus: number;
+  userId?: string;
+  userNo?: string;
+  otpRequired?: boolean;
+  captchaRequired?: boolean;
+  message?: string;
 }
 
 /** 앱 API의 본문은 일반 텍스트로 취급합니다. */

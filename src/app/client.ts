@@ -1,15 +1,17 @@
 import * as cheerio from 'cheerio';
 import type {
-  AppApiClientOptions, AppCreateCommentOptions, AppCreatePostOptions,
+  AppApiClientOptions, AppCreateCommentOptions, AppCreatePostOptions, AppLoginOptions, AppLoginResult,
   AppDeleteCommentOptions, AppDeletePostOptions, AppDeviceCredentials,
-  Comments, MobileCreateCommentResult, MobileCreatePostResult,
+  AppComments, AppGetCommentsOptions, MobileCreateCommentResult, MobileCreatePostResult,
   MobileDeleteCommentResult, MobileDeletePostResult, AppPost, PostInfo,
 } from '../types';
 import { AppAuth } from './auth';
+import { appFetch } from './transport';
 import { AppApiError, AppPacket, appEncode, asNumber, asString, delay, failed, packetMessage, readPacket } from './wire';
 
 const APP_HOST = 'https://app.dcinside.com';
 const UPLOAD_HOST = 'https://upload.dcinside.com';
+const LOGIN_HOST = 'https://msign.dcinside.com';
 
 function nonempty(value: unknown, name: string): string {
   const text = asString(value).trim();
@@ -23,16 +25,16 @@ function guestPassword(value: unknown): string {
   return password;
 }
 
-function decodeMemoMarkup(html: string): string {
-  if (!/<\/?[a-z][\s>]/i.test(html) && /&lt;\/?(?:p|div|span|br|a|img|li|strong|b|i|em|u|ul|ol|blockquote|font)\b/i.test(html)) {
-    return cheerio.load(`<main>${html}</main>`)('main').text();
+function parseMemo(html: string) {
+  let $ = cheerio.load(html);
+  // 실제 태그가 있으면 본문 속 &lt;br&gt; 같은 예시는 텍스트로 유지한다.
+  if (!$('body').children().length && /&lt;\/?(?:p|div|span|br|a|img|li|strong|b|i|em|u|ul|ol|blockquote|font)\b/i.test(html)) {
+    $ = cheerio.load($('body').text());
   }
-  return html;
-}
-
-function plainText(html: string): string {
-  const withBreaks = decodeMemoMarkup(html).replace(/<br\s*\/?\s*>/gi, '\n').replace(/<\/(?:p|div|li)>/gi, '\n');
-  return cheerio.load(`<main>${withBreaks}</main>`)('main').text().replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  const images = $('img[src]').map((_, element) => $(element).attr('src')).get().filter(Boolean) as string[];
+  $('br, p, div, li').after('\n');
+  const content = $('body').text().replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { content, images };
 }
 
 function encodeTextBlock(text: string): string {
@@ -48,6 +50,10 @@ function resultId(packet: AppPacket): string | undefined {
 
 function serverResult(packet: AppPacket): boolean {
   return !failed(packet) && (packet.result === true || packet.result === 1 || packet.result === 'true' || packet.result === '1');
+}
+
+function serverFlag(value: unknown): boolean {
+  return value === true || value === 1 || ['true', '1', 'Y', 'y'].includes(String(value));
 }
 
 function writeFailure(error: unknown) {
@@ -67,9 +73,10 @@ export class AppApiClient {
   private readonly timeoutMs: number;
   private readonly settleMs: number;
   private guest?: Guest;
+  private account?: { userId: string; userNo?: string };
 
   constructor(options: AppApiClientOptions = {}) {
-    this.fetcher = options.fetch || fetch;
+    this.fetcher = options.fetch || appFetch;
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.settleMs = options.appIdSettleMs ?? 5500;
     if (this.settleMs < 0 || !Number.isFinite(this.settleMs)) throw new Error('appIdSettleMs는 0 이상의 숫자여야 합니다.');
@@ -78,10 +85,62 @@ export class AppApiClient {
 
   useAnonymous(nickname: string, password: string): this {
     this.guest = { nickname: nonempty(nickname, 'nickname'), password: guestPassword(password) };
+    this.account = undefined;
     return this;
   }
 
   clearAnonymous(): this { this.guest = undefined; return this; }
+
+  getAccount(): { userId: string; userNo?: string } | null { return this.account ? { ...this.account } : null; }
+
+  /** 로컬 계정 상태만 지웁니다. 서버 토큰을 폐기하는 로그아웃 API는 아닙니다. */
+  clearAccount(): this { this.account = undefined; return this; }
+
+  async login(options: AppLoginOptions): Promise<AppLoginResult> {
+    const userId = nonempty(options?.userId, 'userId');
+    const password = asString(options?.password);
+    if (!password) throw new Error('password은(는) 필수입니다.');
+    this.account = undefined;
+    const fields = new URLSearchParams({
+      user_id: userId,
+      user_pw: password,
+      mode: 'login_normal',
+      client_token: await this.auth.clientToken(),
+    });
+    if (options.otpCode) {
+      fields.set('otp_num', options.otpCode);
+      fields.set('auth_mode', 'otp');
+    }
+    if (options.captcha) {
+      fields.set('rand_code', options.captcha.key);
+      fields.set('captcha_code', options.captcha.code);
+    }
+    const response = await this.request(`${LOGIN_HOST}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: fields,
+    });
+    const packet = await readPacket(response);
+    const otpRequired = serverFlag(packet.is_otp);
+    const captchaRequired = serverFlag(packet.is_bot);
+    const success = serverResult(packet) && !otpRequired && !captchaRequired;
+    const result: AppLoginResult = {
+      success,
+      responseStatus: response.status,
+      ...(success ? {} : {
+        message: packetMessage(packet),
+        otpRequired,
+        captchaRequired,
+      }),
+    };
+    if (success) {
+      this.account = { userId: asString(packet.user_id) || userId, ...(packet.user_no !== undefined ? { userNo: asString(packet.user_no) } : {}) };
+      this.guest = undefined;
+      result.userId = this.account.userId;
+      result.userNo = this.account.userNo;
+    }
+    return result;
+  }
 
   exportCredentials(): AppDeviceCredentials | null { return this.auth.exportCredentials(); }
 
@@ -90,7 +149,7 @@ export class AppApiClient {
   refreshAppId(): Promise<string> { return this.auth.refreshAppId(undefined, this.settleMs); }
 
   private async request(url: string, init: RequestInit = {}): Promise<Response> {
-    const headers = new Headers({ 'User-Agent': 'dcinside.app', Referer: 'http://www.dcinside.com/' });
+    const headers = new Headers({ 'User-Agent': 'dcinside.app', Referer: 'http://www.dcinside.com' });
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     return this.fetcher(url, {
       ...init,
@@ -156,12 +215,18 @@ export class AppApiClient {
     };
   }
 
+  private writerFor(nickname?: string, password?: string): { userId: string; guest?: never } | { userId?: never; guest: Guest } {
+    if (nickname === undefined && password === undefined && this.account) return { userId: this.account.userId };
+    return { guest: this.guestFor(nickname, password) };
+  }
+
   async getPostList(options: { galleryId: string; page: number; boardType?: 'all' | 'recommend' | 'notice' }): Promise<PostInfo[]> {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const page = options?.page;
     if (!Number.isInteger(page) || page < 1) throw new Error('page는 1 이상의 정수여야 합니다.');
     const packet = await this.get('/api/gall_list_new.php', {
       id: galleryId, page,
+      confirm_id: this.account?.userId,
       ...(options.boardType === 'recommend' ? { recommend: '1' } : {}),
       ...(options.boardType === 'notice' ? { notice: '1' } : {}),
     });
@@ -182,10 +247,10 @@ export class AppApiClient {
 
   private async readPacket(galleryId: string, postId: string): Promise<AppPacket> {
     const clientToken = await this.auth.clientToken();
-    return this.get('/api/gall_view_new.php', { id: galleryId, no: postId, client_id: clientToken });
+    return this.get('/api/gall_view_new.php', { id: galleryId, no: postId, client_id: clientToken, confirm_id: this.account?.userId });
   }
 
-  async getPost(options: { galleryId: string; postNo: string | number; extractImages?: boolean; includeImageSource?: boolean }): Promise<AppPost | null> {
+  async getPost(options: { galleryId: string; postNo: string | number; extractImages?: boolean; includeImageSource?: boolean; includeRawHtml?: boolean }): Promise<AppPost | null> {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const postNo = nonempty(options?.postNo, 'postNo');
     let packet: AppPacket;
@@ -197,10 +262,8 @@ export class AppApiClient {
     if (!packet.view_info || !packet.view_main) throw new AppApiError('게시글 본문 응답 형식이 올바르지 않습니다.', 200);
     const info = packet.view_info || {};
     const main = packet.view_main || {};
-    const memo = asString(main.memo);
-    const $ = cheerio.load(decodeMemoMarkup(memo));
-    const images = $('img[src]').map((_, element) => $(element).attr('src')).get().filter(Boolean) as string[];
-    const content = plainText(memo);
+    const rawHtml = asString(main.memo);
+    const { content, images } = parseMemo(rawHtml);
     return {
       postNo,
       title: asString(info.subject),
@@ -211,51 +274,89 @@ export class AppApiClient {
       recommendCount: asString(main.recommend),
       dislikeCount: asString(main.nonrecommend),
       commentCount: info.total_comment == null ? undefined : asNumber(info.total_comment),
+      ...(options.includeRawHtml ? { rawHtml } : {}),
       ...(options.extractImages && images.length ? { images } : {}),
     };
   }
 
-  async getComments(options: { galleryId: string; postId: string | number; page?: number; allPages?: boolean }): Promise<Comments> {
+  async getComments(options: AppGetCommentsOptions): Promise<AppComments> {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const postId = nonempty(options?.postId, 'postId');
     const startPage = options.page ?? 1;
+    const delayMs = options.delayMs ?? 0;
     if (!Number.isInteger(startPage) || startPage < 1) throw new Error('page는 1 이상의 정수여야 합니다.');
-    const items: Comments['items'] = [];
-    let totalCount = 0;
-    let incomplete = false;
-    for (let page = startPage; page < startPage + 100; page++) {
-      let packet: AppPacket;
-      try { packet = await this.get('/api/comment_new.php', { style: 'new', id: galleryId, no: postId, re_page: page }); }
-      catch (error) {
-        if (page === startPage) throw error;
-        incomplete = true;
+    if (!Number.isFinite(delayMs) || delayMs < 0) throw new Error('delayMs는 0 이상의 숫자여야 합니다.');
+
+    let current = await this.commentPage(galleryId, postId, startPage, this.account?.userId);
+    if (!options.allPages || !current.hasNextPage) return current;
+
+    // 자동 조회가 중단돼도 마지막으로 받은 페이지에서 수동으로 이어갈 수 있다.
+    const items = [...current.items];
+    for (let count = 1; count < 100 && current.hasNextPage; count++) {
+      if (delayMs > 0) await delay(delayMs);
+      try {
+        const next = await current.nextPage();
+        if (!next || next.incomplete) break;
+        items.push(...next.items);
+        current = next;
+      } catch {
         break;
       }
-      totalCount = asNumber(packet.total_comment);
-      if (!Array.isArray(packet.comment_list)) {
-        incomplete = true;
-        break;
-      }
-      const list = packet.comment_list;
-      items.push(...list.map((entry: AppPacket) => ({
-        parent: asString(entry.parent_no || entry.reple_id),
-        id: asString(entry.comment_no),
-        author: { nickname: asString(entry.name), userId: asString(entry.user_id), ip: asString(entry.ipData || entry.ip) },
-        regDate: asString(entry.date_time),
-        memo: asString(entry.comment_memo),
-        isDeleted: entry.is_delete_flag,
-      })));
-      if (!options.allPages || page >= asNumber(packet.total_page) || !list.length) break;
-      if (page === startPage + 99) incomplete = true;
     }
-    return { totalCount, items, ...(incomplete ? { incomplete: true } : {}) };
+
+    if (current.hasNextPage) return { ...current, items, incomplete: true };
+    return { ...current, items };
+  }
+
+  private async commentPage(
+    galleryId: string,
+    postId: string,
+    page: number,
+    userId: string | undefined,
+  ): Promise<AppComments> {
+    // 페이지 사이에 로그인 상태가 바뀌면 다른 사용자로 조회한 댓글이 섞일 수 있다.
+    if (userId !== this.account?.userId) throw new Error('계정이 변경됐습니다. 댓글을 다시 조회하세요.');
+
+    const packet = await this.get('/api/comment_new.php', {
+      style: 'new',
+      id: galleryId,
+      no: postId,
+      re_page: page,
+      user_id: userId,
+    });
+    const valid = Array.isArray(packet.comment_list);
+    const list: AppPacket[] = valid ? packet.comment_list : [];
+    const items = list.map(entry => ({
+      parent: asString(entry.parent_no || entry.reple_id),
+      id: asString(entry.comment_no),
+      author: {
+        nickname: asString(entry.name),
+        userId: asString(entry.user_id),
+        ip: asString(entry.ipData || entry.ip),
+      },
+      regDate: asString(entry.date_time),
+      memo: asString(entry.comment_memo),
+      isDeleted: entry.is_delete_flag,
+    }));
+
+    const hasNextPage = list.length > 0 && page < asNumber(packet.total_page);
+    return {
+      totalCount: asNumber(packet.total_comment),
+      items,
+      ...(!valid ? { incomplete: true } : {}),
+      hasNextPage,
+      nextPage: async () => {
+        if (!hasNextPage) return null;
+        return this.commentPage(galleryId, postId, page + 1, userId);
+      },
+    };
   }
 
   async createPost(options: AppCreatePostOptions): Promise<MobileCreatePostResult> {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const subject = nonempty(options?.subject, 'subject');
     const content = nonempty(options?.content, 'content');
-    const guest = this.guestFor(options.nickname, options.password);
+    const writer = this.writerFor(options.nickname, options.password);
     const appId = await this.waitForWrite();
     const fields: Record<string, string | number | undefined> = {
       id: galleryId,
@@ -263,8 +364,9 @@ export class AppApiClient {
       head_name: options.headText?.name,
       head_no: options.headText?.no,
       subject: appEncode(subject),
-      name: appEncode(guest.nickname),
-      password: guest.password,
+      user_id: writer.userId,
+      name: writer.guest ? appEncode(writer.guest.nickname) : undefined,
+      password: writer.guest?.password,
       code: options.captcha?.key,
       dcblock: options.captcha?.code,
       fix: '',
@@ -302,10 +404,12 @@ export class AppApiClient {
   async deletePost(options: AppDeletePostOptions): Promise<MobileDeletePostResult> {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const postId = nonempty(options?.postId, 'postId');
-    const password = guestPassword(options.password ?? this.guest?.password);
+    const accountUserId = options.password === undefined ? this.account?.userId : undefined;
+    const password = accountUserId ? undefined : guestPassword(options.password ?? this.guest?.password);
     const appId = await this.auth.appId();
     const fields = {
       write_pw: password,
+      user_id: accountUserId,
       client_token: await this.auth.clientToken(),
       id: galleryId,
       no: postId,
@@ -324,7 +428,7 @@ export class AppApiClient {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const postId = nonempty(options?.postId, 'postId');
     const content = nonempty(options?.content, 'content');
-    const guest = this.guestFor(options.nickname, options.password);
+    const writer = this.writerFor(options.nickname, options.password);
     const appId = await this.waitForWrite();
 
     const fields = {
@@ -334,8 +438,9 @@ export class AppApiClient {
       best_chk: 'N',
       best_comno: '0',
       mode: 'com_write',
-      comment_nick: guest.nickname,
-      comment_pw: guest.password,
+      user_id: writer.userId,
+      comment_nick: writer.guest?.nickname,
+      comment_pw: writer.guest?.password,
       client_token: await this.auth.clientToken(),
       use_gall_nickname: '0',
       use_bigdccon: '0',
@@ -364,10 +469,12 @@ export class AppApiClient {
     const galleryId = nonempty(options?.galleryId, 'galleryId');
     const postId = nonempty(options?.postId, 'postId');
     const commentId = nonempty(options?.commentId, 'commentId');
-    const password = guestPassword(options.password ?? this.guest?.password);
+    const accountUserId = options.password === undefined ? this.account?.userId : undefined;
+    const password = accountUserId ? undefined : guestPassword(options.password ?? this.guest?.password);
     const appId = await this.auth.appId();
     const fields = {
       comment_pw: password,
+      user_id: accountUserId,
       client_token: await this.auth.clientToken(),
       id: galleryId,
       no: postId,

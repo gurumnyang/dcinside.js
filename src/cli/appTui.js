@@ -137,10 +137,12 @@ class AppTui {
     this.filter = 'all';
     this.view = 'list';
     this.posts = [];
+    this.blockedUntil = 0;
     this.selected = 0;
     this.listStart = 0;
     this.postNo = null;
     this.post = null;
+    this.lastCommentPage = null;
     this.scroll = 0;
     this.postCache = null;
     this.message = '';
@@ -197,6 +199,12 @@ class AppTui {
   async loadList() {
     const requestId = ++this.requestId;
     this.view = 'list';
+    if (Date.now() < this.blockedUntil) {
+      this.posts = [];
+      this.message = '목록 오류: Cloudflare 차단 후 재요청을 잠시 멈췄습니다.';
+      this.render();
+      return;
+    }
     this.busy = true;
     this.message = '목록을 불러오는 중...';
     this.render();
@@ -204,11 +212,13 @@ class AppTui {
       const posts = await this.app.getPostList({ galleryId: this.galleryId, page: this.page, boardType: this.filter });
       if (this.closed || requestId !== this.requestId) return;
       this.posts = posts;
+      this.blockedUntil = 0;
       this.selected = Math.min(this.selected, Math.max(0, posts.length - 1));
       this.message = posts.length ? '' : '이 페이지에는 게시글이 없습니다.';
     } catch (error) {
       if (this.closed || requestId !== this.requestId) return;
       this.posts = [];
+      this.noteReadFailure(error);
       this.message = `목록 오류: ${oneLine(error.message)}`;
     } finally {
       if (!this.closed && requestId === this.requestId) {
@@ -224,9 +234,15 @@ class AppTui {
     const requestId = ++this.requestId;
     this.postNo = String(postNo);
     this.post = null;
+    this.lastCommentPage = null;
     this.postCache = null;
     this.scroll = 0;
     this.view = 'post';
+    if (Date.now() < this.blockedUntil) {
+      this.message = '글 오류: Cloudflare 차단 후 재요청을 잠시 멈췄습니다.';
+      this.render();
+      return;
+    }
     this.busy = true;
     this.message = '글을 불러오는 중...';
     this.render();
@@ -244,20 +260,25 @@ class AppTui {
       this.render();
 
       let comments;
+      let commentError = '';
       try {
         comments = await this.app.getComments({
           galleryId: this.galleryId,
           postId: this.postNo,
-          allPages: true,
+          page: 1,
         });
-      } catch {
+      } catch (error) {
+        if (!this.closed && requestId === this.requestId) this.noteReadFailure(error);
+        commentError = `댓글 오류: ${oneLine(error.message)}`;
         comments = { totalCount: post.commentCount, items: [], incomplete: true };
       }
       if (this.closed || requestId !== this.requestId) return;
+      this.lastCommentPage = comments;
       this.post = { ...post, comments };
-      this.message = '';
+      this.message = commentError;
     } catch (error) {
       if (this.closed || requestId !== this.requestId) return;
+      this.noteReadFailure(error);
       this.message = `글 오류: ${oneLine(error.message)}`;
     } finally {
       if (!this.closed && requestId === this.requestId) {
@@ -265,6 +286,58 @@ class AppTui {
         this.rememberCredentials();
         this.render();
       }
+    }
+  }
+
+  async loadMoreComments() {
+    if (!this.lastCommentPage?.hasNextPage) return;
+    if (Date.now() < this.blockedUntil) {
+      this.message = '댓글 추가 오류: Cloudflare 차단 후 재요청을 잠시 멈췄습니다.';
+      this.render();
+      return;
+    }
+    const requestId = ++this.requestId;
+    this.busy = true;
+    this.message = '다음 댓글 페이지를 불러오는 중...';
+    this.render();
+    try {
+      const next = await this.lastCommentPage.nextPage();
+      if (this.closed || requestId !== this.requestId) return;
+
+      // 다음 요청은 마지막 페이지에서 이어가고, 화면에는 지금까지 읽은 댓글을 합쳐서 표시한다.
+      this.lastCommentPage = next;
+      this.postCache = null;
+      if (!next) {
+        this.message = '마지막 댓글 페이지입니다.';
+        return;
+      }
+
+      const previous = this.post.comments;
+      const seen = new Set(previous.items.map(comment => comment.id));
+      const added = next.items.filter(comment => !seen.has(comment.id));
+      const comments = {
+        totalCount: next.totalCount,
+        items: [...previous.items, ...added],
+        ...(next.incomplete ? { incomplete: true } : {}),
+      };
+      this.post = { ...this.post, comments };
+      this.message = next.hasNextPage ? 'C 키로 다음 댓글 페이지를 볼 수 있습니다.' : '';
+    } catch (error) {
+      if (this.closed || requestId !== this.requestId) return;
+      this.noteReadFailure(error);
+      this.message = `댓글 추가 오류: ${oneLine(error.message)}`;
+    } finally {
+      if (!this.closed && requestId === this.requestId) {
+        this.busy = false;
+        this.rememberCredentials();
+        this.render();
+      }
+    }
+  }
+
+  noteReadFailure(error) {
+    if (error?.cause === 'cloudflare_block' || error?.cause === 'cloudflare_challenge') {
+      this.blockedUntil = Date.now() + 60_000;
     }
   }
 
@@ -289,12 +362,43 @@ class AppTui {
   }
 
   needWriter() {
+    if (this.app.getAccount?.()) return true;
     if (!this.nickname || !this.password) {
-      this.message = '쓰기에는 l 키로 익명 닉네임과 비밀번호를 설정하세요.';
+      this.message = '쓰기에는 L 키로 로그인하거나 l 키로 익명 정보를 설정하세요.';
       this.render();
       return false;
     }
     return true;
+  }
+
+  async loginAccount(userId, password, otpCode) {
+    this.busy = true;
+    this.message = otpCode ? 'OTP 확인 중...' : '계정 로그인 중...';
+    this.render();
+    try {
+      const result = await this.app.login({ userId, password, ...(otpCode ? { otpCode } : {}) });
+      if (result.success) {
+        this.nickname = undefined;
+        this.password = undefined;
+        this.message = `계정 로그인 완료: ${oneLine(result.userId || userId)}`;
+      } else if (result.otpRequired && !otpCode) {
+        this.message = 'OTP 코드가 필요합니다.';
+        this.beginPrompt('OTP 코드', code => {
+          if (code.trim()) void this.loginAccount(userId, password, code.trim());
+          else this.message = 'OTP 입력을 취소했습니다.';
+        }, true);
+      } else if (result.captchaRequired) {
+        this.message = '보안문자가 필요합니다. 현재 TUI에서는 보안문자 로그인을 지원하지 않습니다.';
+      } else {
+        this.message = `로그인 실패: ${oneLine(result.message)}`;
+      }
+    } catch (error) {
+      this.message = `로그인 오류: ${oneLine(error.message)}`;
+    } finally {
+      this.busy = false;
+      this.rememberCredentials();
+      this.render();
+    }
   }
 
   async createPost(subject, content) {
@@ -391,6 +495,25 @@ class AppTui {
     if (this.help) { this.help = false; this.render(); return; }
     if (str === '?') { this.help = true; this.render(); return; }
     if (this.busy) return;
+    if (str === 'L') {
+      this.beginPrompt('계정 ID', userId => {
+        if (!userId) { this.message = '계정 ID를 입력하세요.'; return; }
+        this.beginPrompt('계정 비밀번호', password => {
+          if (!password) { this.message = '비밀번호를 입력하세요.'; return; }
+          void this.loginAccount(userId, password);
+        }, true);
+      });
+      return;
+    }
+    if (str === 'U') {
+      this.app.clearAccount?.();
+      this.app.clearAnonymous?.();
+      this.nickname = undefined;
+      this.password = undefined;
+      this.message = '이 실행에서 계정·익명 쓰기 설정을 지웠습니다. 서버 세션 폐기는 아닙니다.';
+      this.render();
+      return;
+    }
     if (str === 'l') {
       this.beginPrompt('익명 닉네임', nickname => {
         if (!nickname) { this.message = '닉네임을 입력하세요.'; return; }
@@ -452,6 +575,7 @@ class AppTui {
     else if (str === 'u' || key.name === 'pageup') this.scroll -= rows;
     else if (str === 't') this.scroll = 0;
     else if (str === 'c') this.scroll = this.getPostLines((this.output.columns || 80) - 2).commentStart;
+    else if (str === 'C') { void this.loadMoreComments(); return; }
     else if (str === 'r') { void this.loadPost(this.postNo); return; }
     else if (str === 'n' || str === 'p') {
       const index = this.posts.findIndex(post => post.id === this.postNo);
@@ -504,7 +628,10 @@ class AppTui {
       commentStart = lines.length;
       const commentCount = post.comments?.totalCount ?? post.commentCount;
       const heading = commentCount == null ? '댓글' : `댓글 ${commentCount}개`;
-      lines.push(post.comments?.incomplete ? `${heading} (일부 누락)` : heading);
+      let suffix = '';
+      if (post.comments?.incomplete) suffix = ' (일부 누락)';
+      else if (this.lastCommentPage?.hasNextPage) suffix = ' (C 다음 페이지)';
+      lines.push(heading + suffix);
       for (const comment of post.comments?.items || []) {
         const author = comment.author?.nickname || '익명';
         lines.push(...wrap(`#${comment.id} ${author} ${comment.regDate}`, width));
@@ -524,18 +651,19 @@ class AppTui {
       lines.push('디시 앱 TUI 도움말', '');
       lines.push('목록: ↑/↓ 또는 j/k 선택, Enter 열기, n/p 페이지, g 갤러리, o 글 번호');
       lines.push('목록: f 전체/개념/공지, r 새로고침, w 한 줄 글쓰기');
-      lines.push('본문: ↑/↓ 또는 j/k 스크롤, Space/u 페이지, c 댓글, t 맨 위');
+      lines.push('본문: ↑/↓ 또는 j/k 스크롤, Space/u 페이지, c 댓글, C 다음 댓글, t 맨 위');
       lines.push('본문: n/p 다음/이전 글, a 댓글, d 글 삭제, x 댓글 삭제, b 목록');
-      lines.push('공통: l 익명 쓰기 설정, ? 도움말, q 종료, Ctrl+C 종료');
+      lines.push('공통: L 계정 로그인, l 익명 쓰기, U 로컬 설정 지우기');
+      lines.push('공통: ? 도움말, q 종료, Ctrl+C 종료');
       lines.push('', '아무 키나 누르면 돌아갑니다.');
     } else if (this.view === 'list') {
       const visible = Math.max(1, height - 5);
       if (this.selected < this.listStart) this.listStart = this.selected;
       if (this.selected >= this.listStart + visible) this.listStart = this.selected - visible + 1;
       this.listStart = Math.max(0, this.listStart);
-      lines.push(`디시 앱  ${this.galleryId}  ${this.page}페이지  ${this.filter}  ${this.busy ? '● 로딩' : ''}`);
+      lines.push(`디시 앱  ${this.galleryId}  ${this.page}페이지  ${this.filter}  ${this.app.getAccount?.()?.userId || ''}  ${this.busy ? '● 로딩' : ''}`);
       lines.push('─'.repeat(Math.max(1, Math.floor((width - 1) / 2))));
-      if (!this.posts.length) lines.push(this.busy ? '목록을 불러오는 중...' : '게시글이 없습니다.');
+      if (!this.posts.length) lines.push(this.busy ? '목록을 불러오는 중...' : this.message.startsWith('목록 오류:') ? '목록을 표시할 수 없습니다.' : '게시글이 없습니다.');
       for (let i = this.listStart; i < Math.min(this.posts.length, this.listStart + visible); i++) {
         const post = this.posts[i];
         const prefix = `${i === this.selected ? '›' : ' '} ${String(post.id).padStart(7)} `;
@@ -545,9 +673,9 @@ class AppTui {
         lines.push(row);
       }
       lines.push(this.message || `${this.posts.length}개 글  ${this.selected + 1}/${this.posts.length || 0}`);
-      lines.push('Enter 열기 · j/k 이동 · n/p 페이지 · g 갤러리 · w 글쓰기 · l 익명설정 · ? · q');
+      lines.push('Enter 열기 · j/k 이동 · n/p 페이지 · g 갤러리 · w 글쓰기 · L 로그인 · ? · q');
     } else {
-      lines.push(`디시 앱  ${this.galleryId}  #${this.postNo || ''}  ${this.busy ? '● 로딩' : ''}`);
+      lines.push(`디시 앱  ${this.galleryId}  #${this.postNo || ''}  ${this.app.getAccount?.()?.userId || ''}  ${this.busy ? '● 로딩' : ''}`);
       lines.push('─'.repeat(Math.max(1, Math.floor((width - 1) / 2))));
       const visible = Math.max(1, height - 5);
       const body = this.getPostLines(width - 2).lines;
@@ -555,7 +683,7 @@ class AppTui {
       lines.push(...body.slice(this.scroll, this.scroll + visible));
       if (!body.length) lines.push(this.busy ? '글을 불러오는 중...' : '글을 표시할 수 없습니다.');
       lines.push(this.message || `${this.scroll + 1}-${Math.min(body.length, this.scroll + visible)}/${body.length}줄`);
-      lines.push('j/k 스크롤 · c 댓글 · a 댓글쓰기 · d 글삭제 · x 댓글삭제 · l 익명설정 · b · q');
+      lines.push('j/k 스크롤 · c 댓글 · a 댓글쓰기 · d 글삭제 · x 댓글삭제 · L 로그인 · b · q');
     }
     if (this.prompt) {
       const value = this.prompt.mask ? '•'.repeat([...this.prompt.value].length) : this.prompt.value;
@@ -570,7 +698,7 @@ async function main(args = process.argv.slice(2)) {
   const options = parseArgs(args);
   if (options.help) {
     console.log('사용법: npm run tui:app -- [--gallery programming] [--page 1]');
-    console.log('쓰기: TUI에서 l 키로 익명 정보를 입력하거나 DC_APP_NICKNAME과 DC_APP_PASSWORD를 설정하세요.');
+    console.log('쓰기: L 키로 계정 로그인, l 키로 익명 정보를 입력하세요. 익명 설정은 DC_APP_NICKNAME과 DC_APP_PASSWORD도 사용할 수 있습니다.');
     return;
   }
   const dc = require('../..');

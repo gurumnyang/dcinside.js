@@ -16,8 +16,25 @@ declare module "@gurumnyang/dcinside.js" {
 
   /** 앱 본문 응답에는 댓글 수만 포함되며 목록은 getComments()로 조회한다. */
   export type AppPost = Omit<Post, 'comments'> & {
+    /** includeRawHtml이 true이면 서버가 보낸 view_main.memo 원문을 포함한다. */
+    rawHtml?: string;
     commentCount?: number;
   };
+
+  export interface AppGetCommentsOptions {
+    galleryId: string;
+    postId: string | number;
+    page?: number;
+    allPages?: boolean;
+    /** allPages에서만 사용하는 페이지 간 대기 시간(ms). 기본값 0. */
+    delayMs?: number;
+  }
+
+  export interface AppComments extends Comments {
+    hasNextPage: boolean;
+    /** 다음 한 페이지를 요청한다. 마지막 페이지에서는 요청 없이 null을 반환한다. */
+    nextPage(): Promise<AppComments | null>;
+  }
 
   export interface AppApiClientOptions {
     credentials?: AppDeviceCredentials;
@@ -27,6 +44,21 @@ declare module "@gurumnyang/dcinside.js" {
   }
 
   export interface AppCaptchaAnswer { key: string; code: string; }
+  export interface AppLoginOptions {
+    userId: string;
+    password: string;
+    otpCode?: string;
+    captcha?: AppCaptchaAnswer;
+  }
+  export interface AppLoginResult {
+    success: boolean;
+    responseStatus: number;
+    userId?: string;
+    userNo?: string;
+    otpRequired?: boolean;
+    captchaRequired?: boolean;
+    message?: string;
+  }
   export interface AppCreatePostOptions {
     galleryId: string;
     subject: string;
@@ -57,12 +89,15 @@ declare module "@gurumnyang/dcinside.js" {
     constructor(options?: AppApiClientOptions);
     useAnonymous(nickname: string, password: string): this;
     clearAnonymous(): this;
+    login(options: AppLoginOptions): Promise<AppLoginResult>;
+    getAccount(): { userId: string; userNo?: string } | null;
+    clearAccount(): this;
     exportCredentials(): AppDeviceCredentials | null;
     ensureAppId(): Promise<string>;
     refreshAppId(): Promise<string>;
     getPostList(options: { galleryId: string; page: number; boardType?: 'all' | 'recommend' | 'notice' }): Promise<PostInfo[]>;
-    getPost(options: { galleryId: string; postNo: string | number; extractImages?: boolean; includeImageSource?: boolean }): Promise<AppPost | null>;
-    getComments(options: { galleryId: string; postId: string | number; page?: number; allPages?: boolean }): Promise<Comments>;
+    getPost(options: { galleryId: string; postNo: string | number; extractImages?: boolean; includeImageSource?: boolean; includeRawHtml?: boolean }): Promise<AppPost | null>;
+    getComments(options: AppGetCommentsOptions): Promise<AppComments>;
     createPost(options: AppCreatePostOptions): Promise<MobileCreatePostResult>;
     deletePost(options: AppDeletePostOptions): Promise<MobileDeletePostResult>;
     createComment(options: AppCreateCommentOptions): Promise<MobileCreateCommentResult>;
