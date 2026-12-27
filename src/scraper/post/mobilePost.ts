@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import config = require('../../config');
 import { getWithRetry, postWithRetry } from '../../http';
 import { delay } from '../../util';
-import type { ProxyConfig } from '../../types';
+import type { CommentItem, ProxyConfig } from '../../types';
 const { removeNonContentElements } = require('./html');
 
 const MOBILE_BASE_URL = 'https://m.dcinside.com';
@@ -56,17 +56,17 @@ function processImagesMobile($container: cheerio.Cheerio, options: { mode?: 'rep
   return (mode === 'extract' || mode === 'both') ? imageUrls : null;
 }
 
-/**
- * 댓글 목록을 파싱합니다. 답글 묶음이 페이지 경계에서 나뉠 수 있어
- * 이전 페이지의 마지막 부모 댓글 번호(startParentId)를 이어받습니다.
- */
-function parseCommentItems($: any, startParentId = '0'): { items: any[]; lastParentId: string } {
-  const items: any[] = [];
-  let currentParentId = startParentId;
+type CommentRow = Omit<CommentItem, 'parent'> & { isReply: boolean };
+
+function parseCommentRows($: ReturnType<typeof cheerio.load>): CommentRow[] {
+  const items: CommentRow[] = [];
+  const pageIds = new Set<string>();
 
   $('.all-comment-lst > li').each((_, li) => {
     const $li = $(li);
     const id = String($li.attr('no') || '').trim();
+    if (id && pageIds.has(id)) return;
+    if (id) pageIds.add(id);
     const nicknameEl = $li.find('a.nick, button.nick').first();
     const nameRaw = normalizeText(nicknameEl.text()).replace(/^글쓴\s*/, '');
     const userId = $li.find('.blockCommentId').first().attr('data-info') || '';
@@ -78,17 +78,24 @@ function parseCommentItems($: any, startParentId = '0'): { items: any[]; lastPar
     if (!id && !nameRaw && !memo) return;
     const klass = $li.attr('class') || '';
     const isReply = /\bcomment-add\b/.test(klass);
-    const parent = isReply ? (currentParentId || '0') : '0';
-    if (!isReply) currentParentId = id || currentParentId;
     items.push({
-      parent,
+      isReply,
       id,
       author: { userId, nickname: nameRaw, ip },
       regDate,
       memo,
     });
   });
-  return { items, lastParentId: currentParentId };
+  return items;
+}
+
+/** 페이지 경계에서 겹친 댓글을 제거하고 등록순으로 정렬한 뒤에 답글의 부모를 결정한다. */
+function linkReplies(rows: CommentRow[]): CommentItem[] {
+  let parentId = '0';
+  return rows.map(({ isReply, ...item }) => {
+    if (!isReply && item.id) parentId = item.id;
+    return { ...item, parent: isReply ? parentId : '0' };
+  });
 }
 
 /**
@@ -100,16 +107,17 @@ async function fetchAllComments(
   totalCount: number,
   url: string,
   options: { retryCount?: number; proxy?: ProxyConfig; headers: Record<string, string>; galleryId: string; postNo: string },
-): Promise<{ items: any[]; incomplete: boolean }> {
+): Promise<{ items: CommentItem[]; incomplete: boolean }> {
   const { COMMENT_PAGE_SIZE, MAX_COMMENT_PAGES, DELAY_BETWEEN_REQUESTS } = config.CRAWL;
   const { retryCount, proxy, headers, galleryId, postNo } = options;
   const $first = cheerio.load(firstHtml);
-  const pageCount = Math.ceil(totalCount / COMMENT_PAGE_SIZE);
-  const lastPage = Math.min(pageCount, MAX_COMMENT_PAGES);
-  const pages = [firstHtml];
+  const pages = [parseCommentRows($first)];
+  const seenIds = new Set(pages[0].map(row => row.id).filter(Boolean));
+  let overlap = 0;
+  let pageCount = Math.ceil(totalCount / COMMENT_PAGE_SIZE);
 
   try {
-    for (let page = 2; page <= lastPage; page++) {
+    for (let page = 2; page <= pageCount && page <= MAX_COMMENT_PAGES; page++) {
       await delay(DELAY_BETWEEN_REQUESTS);
       const payload = new URLSearchParams({
         id: $first('#id').attr('value') || galleryId,
@@ -130,25 +138,26 @@ async function fetchAllComments(
         retryCount,
         ...(typeof proxy !== 'undefined' ? { proxy } : {}),
       } as any);
-      if (!cheerio.load(html)('.all-comment-lst > li').length) break;
-      pages.push(html);
+      const rows = parseCommentRows(cheerio.load(html));
+      const fresh = rows.filter(row => !row.id || !seenIds.has(row.id));
+      // 빈 페이지나 같은 페이지만 반복해서 받으면 중단하고 incomplete로 알린다.
+      if (!fresh.length) break;
+      for (const row of fresh) {
+        if (row.id) seenIds.add(row.id);
+      }
+      pages.push(fresh);
+
+      // 삭제된 댓글도 총수에 포함되므로 페이지 사이에서 실제로 겹친 번호만큼만 더 읽는다.
+      overlap += rows.length - fresh.length;
+      pageCount = Math.ceil((totalCount + overlap) / COMMENT_PAGE_SIZE);
     }
   } catch (e: any) {
     // 본문과 이미 받은 댓글은 살리고, 누락은 incomplete로 알린다.
     // eslint-disable-next-line no-console
-    console.error(`모바일 게시글 ${postNo} 댓글 일부 수집 실패 (${pages.length}/${lastPage}페이지): ${e.message}`);
+    console.error(`모바일 게시글 ${postNo} 댓글 일부 수집 실패 (${pages.length}/${pageCount}페이지): ${e.message}`);
   }
 
-  const incomplete = pages.length < pageCount;
-  const merged = new Map<string, any>();
-  let parentId = '0';
-  for (const html of pages.reverse()) {
-    const { items, lastParentId } = parseCommentItems(cheerio.load(html), parentId);
-    parentId = lastParentId;
-    // 수집 도중 새 댓글이 달리면 페이지가 밀려 같은 댓글이 두 번 올 수 있다.
-    for (const item of items) merged.set(item.id || `no-id-${merged.size}`, item);
-  }
-  return { items: Array.from(merged.values()), incomplete };
+  return { items: linkReplies(pages.reverse().flat()), incomplete: pages.length < pageCount };
 }
 
 function parseMobilePostHtml(html: string, options: { extractImages?: boolean, includeImageSource?: boolean } = {}) {
@@ -189,7 +198,7 @@ function parseMobilePostHtml(html: string, options: { extractImages?: boolean, i
   let totalCount = 0;
   const totalHidden = $('#reple_totalCnt').attr('value');
   if (totalHidden) totalCount = parseInt(totalHidden, 10) || 0;
-  const { items } = parseCommentItems($);
+  const items = linkReplies(parseCommentRows($));
   if (!totalCount) totalCount = items.length;
 
   return { title, author, date, content, viewCount, recommendCount, dislikeCount, comments: { totalCount, items }, images: (extractImages && imageUrls && imageUrls.length) ? imageUrls : undefined };
