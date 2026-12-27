@@ -42,7 +42,9 @@ export class CrawlError extends Error {
   }
 
   isRetryable() {
-    // 408/429를 제외한 4xx는 같은 요청을 반복해도 결과가 바뀌지 않는다.
+    // Cloudflare challenge는 디시 서버에 닿기 전에 막힌 응답이라 다시 보내면 통과할 수 있다.
+    if (this.metadata?.cloudflareChallenge) return true;
+    // 그 외에는 408/429를 제외한 4xx는 같은 요청을 반복해도 결과가 바뀌지 않는다.
     const status = this.metadata?.status;
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) return false;
     return ['network', 'rate_limit', 'server', 'timeout', 'connection'].includes(this.type);
@@ -67,6 +69,10 @@ export const createHttpError = (
   } else if (error?.code === 'ECONNABORTED') { type = 'timeout'; message = `요청 시간 초과: ${url}`; }
   else if (error?.code === 'ECONNREFUSED') { type = 'connection'; message = `연결이 거부되었습니다: ${url}`; }
 
-  return new CrawlError(message, type, error, { ...metadata, url, status });
+  const cloudflareChallenge = status === 403 && error?.response?.headers?.['cf-mitigated'] === 'challenge';
+
+  return new CrawlError(message, type, error, {
+    ...metadata, url, status, ...(cloudflareChallenge ? { cloudflareChallenge } : {}),
+  });
 };
 

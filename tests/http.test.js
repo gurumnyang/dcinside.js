@@ -16,7 +16,13 @@ beforeAll(done => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   server = http.createServer((req, res) => {
     hits += 1;
-    res.statusCode = Number(req.url.slice(1));
+    const [status, passAfter] = req.url.slice(1).split('/challenge/').map(Number);
+    if (passAfter !== undefined && hits > passAfter) {
+      res.end('passed');
+      return;
+    }
+    res.statusCode = status;
+    if (passAfter !== undefined) res.setHeader('cf-mitigated', 'challenge');
     res.end('body');
   });
   server.listen(0, '127.0.0.1', () => {
@@ -42,6 +48,19 @@ test.each([[400, 'network'], [403, 'auth'], [404, 'notFound']])('%i 응답은 �
 test.each([[429, 'rate_limit'], [500, 'server']])('%i 응답은 기본 3회 재시도한다', async (status, type) => {
   await expect(getWithRetry(`${baseUrl}/${status}`)).rejects.toMatchObject({ type });
   expect(hits).toBe(4);
+});
+
+test('Cloudflare challenge 403은 다시 요청해 통과한 응답을 돌려준다', async () => {
+  await expect(getWithRetry(`${baseUrl}/403/challenge/1`)).resolves.toBe('passed');
+  expect(hits).toBe(2);
+});
+
+test('Cloudflare challenge가 계속되면 재시도 상한에서 멈춘다', async () => {
+  await expect(getWithRetry(`${baseUrl}/403/challenge/99`)).rejects.toMatchObject({ type: 'auth' });
+  expect(hits).toBe(4);
+  hits = 0;
+  await expect(getWithRetry(`${baseUrl}/403/challenge/99`, { retryCount: 0 })).rejects.toMatchObject({ type: 'auth' });
+  expect(hits).toBe(1);
 });
 
 test.each([[0, 1], [2, 3]])('retryCount %i은 GET과 POST에 모두 적용된다', async (retryCount, expected) => {

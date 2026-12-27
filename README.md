@@ -405,7 +405,7 @@ console.log(getRandomUserAgent()); // 무작위 User-Agent 문자열 반환
 웹 게시글 조회의 기본 재시도 설정입니다.
 - 최대 재시도 횟수: 3회
 - 재시도 간 지연 시간: 1000ms (지수 백오프 적용)
-- 네트워크 오류, 타임아웃, HTTP 408·429·5xx만 재시도합니다.
+- 네트워크 오류, 타임아웃, HTTP 408·429·5xx, Cloudflare 확인 페이지(403, `cf-mitigated: challenge`)만 재시도합니다.
 - `retryCount: 0`으로 재시도를 끕니다.
 
 개별 호출 단위로 재시도 횟수를 바꾸려면 다음처럼 `retryCount`를 지정하세요. 공개 API에서는 재시도 간 지연 시간을 별도로 변경할 수 없습니다.
