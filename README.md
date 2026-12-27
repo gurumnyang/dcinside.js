@@ -13,6 +13,8 @@
 
 ## 설치 방법
 
+Node.js `^20.19.0 || >=22.12.0`
+
 ```bash
 # NPM
 npm install @gurumnyang/dcinside.js
@@ -21,21 +23,23 @@ npm install @gurumnyang/dcinside.js
 yarn add @gurumnyang/dcinside.js
 ```
 
-## 기능
+## API 선택
 
-- 갤러리 게시판 조회, 게시글 내용 조회
-- 게시글 댓글 조회
-- 게시글 내의 이미지 URL 추출
-- 통합검색 결과 수집
-- 로그인 및 인증 쿠키 수집
-- 게시글 게시, 삭제
-- 댓글 게시, 삭제
-- 실시간 베스트 추천(실베추)
+`dc`는 패키지에서 바로 불러오는 웹 API입니다. 안드로이드 앱 API는 `const app = dc.createAppClient()`로 시작합니다.
 
+| 용도 | 호출 방법 | 댓글 조회 |
+| --- | --- | --- |
+| [모바일 웹](#모바일-웹-빠른-시작) · 기본 | `dc.getPostList()`, `dc.getPost()` | 본문과 함께 `post.comments`로 반환 |
+| [PC 웹](#pc-웹-조회) · 레거시 | `dc.getPostListLegacy()`, `dc.getPostLegacy()` | 본문과 함께 `post.comments`로 반환 |
+| [안드로이드 앱](#안드로이드-앱-api) | `app.getPostList()`, `app.getPost()` | `app.getComments()`로 별도 조회 |
+
+- **웹 API** — 통합검색, 여러 글 일괄 조회, 이미지 첨부, 실베 추천, 관리자 기능
+- **앱 API** — 본문 원본 HTML, 댓글 페이지별 조회
+- **모바일 웹·앱 공통** — 글·댓글 작성 및 삭제. 로그인은 모바일 웹에서 `dc.mobileLogin()`, 앱에서 `app.login()`을 사용합니다.
 
 ## 사용 방법
 
-### 빠른 시작
+### 모바일 웹 빠른 시작
 
 ```javascript
 const dc = require('@gurumnyang/dcinside.js');
@@ -54,13 +58,14 @@ const dc = require('@gurumnyang/dcinside.js');
 })();
 ```
 
-레거시(PC) 목록 파서는 다음과 같이 호출할 수 있습니다.
+### PC 웹 조회
 
 ```javascript
-const listPc = await dc.getPostListLegacy({ page: 1, galleryId: 'programming', boardType: 'all' });
+const listPc = await dc.getPostListLegacy({ galleryId: 'programming', page: 1 });
+const postPc = await dc.getPostLegacy({ galleryId: 'programming', postNo: 2946074 });
 ```
 
-#### 타입 상세
+### 웹 통합검색 결과 예시
 
 ```javascript
 // SearchGalleryItem 예시
@@ -88,7 +93,7 @@ const listPc = await dc.getPostListLegacy({ page: 1, galleryId: 'programming', b
 ```
 
 
-### 모바일 로그인 & 글쓰기 예시
+### 모바일 웹 로그인 및 글쓰기
 
 모바일 로그인 세션을 확보하면 쿠키를 그대로 재사용해 글쓰기/삭제에 활용할 수 있습니다(PC 미지원)
 
@@ -137,80 +142,72 @@ const dc = require('@gurumnyang/dcinside.js');
 > 댓글을 제거하려면 `await dc.deleteComment({ galleryId: 'dragonlake', postId: 글번호, commentId: 댓글번호, jar: login.jar });` 형태로 호출하면 됩니다.
 > 댓글을 작성하려면 `await dc.createComment({ galleryId: 'dragonlake', postId: 글번호, content: '댓글 내용', jar: login.jar });` 형태로 호출하면 됩니다. 게스트는 `nickname`, `password`, `captchaCode`를 함께 전달하세요.
 
-### 안드로이드 앱 API 클라이언트
-
-Node.js 18 이상에서는 별도 앱 API 클라이언트를 만들 수 있습니다. 첫 요청에서 기기 토큰과 `app_id`를 발급하고, `app_id`는 약 11시간 재사용합니다. 현재 이 경로의 쓰기 기능은 익명 텍스트 글과 댓글을 대상으로 합니다.
+### 안드로이드 앱 API
 
 ```javascript
 const dc = require('@gurumnyang/dcinside.js');
+const app = dc.createAppClient();
 
-(async () => {
-  const app = dc.createAppClient();
-  const list = await app.getPostList({ galleryId: 'programming', page: 1 });
-  const post = await app.getPost({ galleryId: 'programming', postNo: list[0].id });
-  // 댓글이 필요한 경우에만 별도로 조회합니다.
-  if (post) {
-    const comments = await app.getComments({ galleryId: 'programming', postId: post.postNo });
-    console.log(comments.items);
-  }
+async function readPost(galleryId, postNo) {
+  const post = await app.getPost({ galleryId, postNo, includeRawHtml: true });
+  if (!post) return;
 
-  app.useAnonymous(process.env.DC_NICKNAME, process.env.DC_POST_PASSWORD);
-  const validation = await app.createPost({
-    galleryId: 'programming',
-    subject: '제목',
-    content: '일반 텍스트 본문',
-    validateOnly: true, // 게시하지 않고 입력만 검증
-  });
+  const comments = await app.getComments({ galleryId, postId: postNo });
+  console.log(post.content, post.rawHtml, comments.items);
+}
 
-  // 실제 작성 시 validateOnly를 생략합니다.
-  // const write = await app.createPost({ galleryId: 'programming', subject: '제목', content: '본문' });
-  // if (write.success && write.postId) {
-  //   const comment = await app.createComment({ galleryId: 'programming', postId: write.postId, content: '댓글' });
-  //   if (comment.success && comment.commentId) await app.deleteComment({ galleryId: 'programming', postId: write.postId, commentId: comment.commentId });
-  //   await app.deletePost({ galleryId: 'programming', postId: write.postId });
-  // }
-})().catch(console.error);
+readPost('programming', 2946074).catch(console.error);
 ```
 
-저장소에서 바로 실행하는 데모는 다음과 같습니다. 기본 실행과 `--read`는 조회만 합니다. `--validate`는 글쓰기 입력을 검사하지만 공개 글을 만들지 않습니다.
+#### 조회 옵션
+
+| 기능 | 사용법 |
+| --- | --- |
+| 글 목록 | `await app.getPostList({ galleryId, page: 1 })` |
+| 원본 HTML | `includeRawHtml: true` → `post.rawHtml` |
+| 댓글 한 페이지 | `page` 기본값은 1. 다음 페이지는 `await comments.nextPage()` |
+| 댓글 일괄 조회 | `allPages: true`로 최대 100페이지. 요청 간격은 `delayMs`, 일부 누락 시 `incomplete: true` |
+
+#### 로그인 및 쓰기
+
+| 기능 | 호출 |
+| --- | --- |
+| 익명 설정 | `app.useAnonymous(nickname, password)` |
+| 계정 로그인 | `await app.login({ userId, password })` |
+| 글 작성 | `await app.createPost({ galleryId, subject, content })` |
+| 댓글 작성 | `await app.createComment({ galleryId, postId, content })` |
+| 글 삭제 | `await app.deletePost({ galleryId, postId })` |
+| 댓글 삭제 | `await app.deleteComment({ galleryId, postId, commentId })` |
+
+- 계정 로그인은 재실행 시 초기화됩니다. 추가 인증 시 `otpCode` 또는 `captcha: { key, code }`를 전달하세요.
+- `createPost`에 `validateOnly: true`를 지정하면 입력만 검증합니다.
+- 작성·삭제는 자동 재시도하지 않습니다. `responseStatus: 0`이면 재시도 전에 등록 여부를 확인하세요.
+- 작성에 성공해도 `postId`나 `commentId`가 없을 수 있습니다.
+- 이미지 첨부 및 특수 게시물 댓글 작성·삭제 미지원
+- 계정 로그인·쓰기는 실계정 검증 전
+
+#### 클라이언트 설정
+
+첫 요청에서 기기 토큰과 `app_id`를 자동 발급합니다. `app_id`는 약 11시간 재사용합니다.
+
+- 기기 토큰 재사용 — `app.exportCredentials()` 결과를 `dc.createAppClient({ credentials })`에 전달
+- 전송 함수 지정 — `dc.createAppClient({ fetch })`
+- TypeScript — `import type { AppApiClientOptions, AppCreatePostOptions } from '@gurumnyang/dcinside.js/types'`
+
+#### 데모
 
 ```bash
 npm run build
-node examples/app-api-demo.js --read
-node examples/app-api-demo.js --validate
+node examples/app-api-demo.js --read      # 조회
+node examples/app-api-demo.js --validate  # 글쓰기 검증
 DC_APP_GALLERY=programming DC_APP_POST_NO=2946074 node examples/app-api-demo.js --read
 ```
 
-데모는 기기 인증값을 `~/.local/share/dcinside-js-validation/device-credentials.json`에 권한 0600으로 저장해 재사용합니다.
+데모 인증값 저장 위치 — `~/.local/share/dcinside-js-validation/device-credentials.json`
 
-앱의 `app.getPost()`는 본문만 조회합니다. 반환값은 `AppPost | null`이며, 서버가 제공한 댓글 수는 `post.commentCount`에 담깁니다. 댓글 목록은 `app.getComments()`로 별도 조회합니다. 기본값은 한 페이지이며 전체 조회가 필요하면 `allPages: true`를 지정하세요. 기존 웹 API의 `dc.getPost()`는 그대로 `post.comments`를 반환합니다.
+### 웹 API 보안 확인(Cloudflare Turnstile)
 
-`app.deletePost()`와 `app.deleteComment()`는 삭제 요청을 한 번만 보냅니다. 인증 거절 응답도 자동으로 재전송하지 않고 호출자에게 반환합니다.
-
-`exportCredentials()` 결과를 안전한 저장소에 보관해 다음 실행의 `createAppClient({ credentials })`에 넘기면 기기 토큰을 재사용할 수 있습니다. 토큰과 익명 비밀번호는 로그에 출력하지 마세요.
-
-TypeScript에서 옵션 타입은 `import type { AppApiClientOptions, AppCreatePostOptions } from '@gurumnyang/dcinside.js/types'`로 가져옵니다.
-
-새 앱 ID로 글을 쓸 때는 서버 반영 시간을 기다립니다. 로그인 계정과 이미지 첨부는 이 클라이언트에서 아직 지원하지 않으며, CAPTCHA가 요구되는 조건도 검증되지 않았습니다.
-
-`app.createPost()`와 `app.createComment()`는 등록 요청을 한 번만 보냅니다. `validateOnly: true`를 지정하면 글을 게시하지 않고 입력 검증만 한 번 요청합니다. 작성 전후에 목록을 조회하거나 자동으로 재전송하지 않습니다.
-
-- 서버가 성공 응답에서 번호를 생략하면 `success`는 `true`이고 `postId` 또는 `commentId`는 `undefined`입니다.
-- 응답을 받지 못하면 `success`는 `false`이고 `responseStatus`는 `0`입니다. 이미 게시됐을 수 있으므로 호출하는 쪽에서 게시 여부를 확인하고 재시도를 결정하세요.
-
-#### 보안 확인(Cloudflare Turnstile)
-
-DCInside의 글쓰기·댓글 페이지에는 Turnstile 보안 확인이 걸려 있습니다. 토큰 없이 요청해 거절되면 글을 제출하지 않고 `success: false`와 함께 서버 메시지와 `challenge`를 반환합니다.
-
-```javascript
-const write = await dc.createPost({ galleryId: 'chatgpt', subject: '제목', content: '본문', jar: login.jar });
-if (!write.success && write.challenge) {
-  console.log(write.message);            // "보안 확인 진행 중입니다. ..."
-  console.log(write.challenge.pageUrl);  // 브라우저에서 보안 확인을 해야 하는 페이지
-}
-```
-
-사용자가 브라우저에서 직접 보안 확인을 마치고 받은 토큰은 `turnstileToken` 옵션으로 전달할 수 있습니다(`createPost`, `createComment`). 토큰은 수명이 짧은 일회용이며, 이 라이브러리는 토큰을 자동으로 발급하거나 보안 확인을 우회하지 않습니다.
+`challenge.pageUrl`에서 받은 일회용 토큰을 `dc.createPost()` 또는 `dc.createComment()`의 `turnstileToken`에 전달하세요.
 
 ### 실시간 베스트 추천(실베추)
 
@@ -299,19 +296,12 @@ const changed = await dc.changePostHeadText({
 
 ## 터미널 브라우저(TUI)
 
-### 기본 TUI
-
 ```bash
-npm run tui
+npm run tui                               # 웹 API
+npm run tui:app -- --gallery programming  # 앱 API
 ```
 
-### 앱 API TUI
-
-안드로이드 앱 API 기반 TUI
-
-```bash
-npm run tui:app -- --gallery programming
-```
+앱 TUI에서 `l`은 익명 설정, `L`은 계정 로그인입니다.
 
 ### User-Agent 관련 유틸리티 함수
 
@@ -321,7 +311,7 @@ const { getRandomUserAgent } = require('@gurumnyang/dcinside.js');
 console.log(getRandomUserAgent()); // 무작위 User-Agent 문자열 반환
 ```
 
-## 응답 데이터 형식
+## 웹 API 응답 데이터 형식
 
 ### 게시글 객체
 
@@ -410,13 +400,13 @@ console.log(getRandomUserAgent()); // 무작위 User-Agent 문자열 반환
 }
 ```
 
-## 에러 처리와 재시도
+## 웹 API 조회 재시도
 
-라이브러리는 요청 실패 시 자동으로 재시도합니다. 기본 설정은 다음과 같습니다:
+웹 게시글 조회의 기본 재시도 설정입니다.
 - 최대 재시도 횟수: 3회
 - 재시도 간 지연 시간: 1000ms (지수 백오프 적용)
-- 재시도 대상: 네트워크 오류, 타임아웃, 408, 429, 5xx (403/404 등 나머지 4xx는 즉시 실패 처리)
-- `retryCount: 0`을 지정하면 재시도하지 않습니다.
+- 네트워크 오류, 타임아웃, HTTP 408·429·5xx만 재시도합니다.
+- `retryCount: 0`으로 재시도를 끕니다.
 
 개별 호출 단위로 재시도 횟수를 바꾸려면 다음처럼 `retryCount`를 지정하세요. 공개 API에서는 재시도 간 지연 시간을 별도로 변경할 수 없습니다.
 
@@ -425,7 +415,7 @@ await dc.getPost({ galleryId: 'chatgpt', postNo: 12345, retryCount: 5 });
 await dc.getPosts({ galleryId: 'chatgpt', postNumbers: [111, 222], retryCount: 5 });
 ```
 
-## API 레퍼런스
+## 웹 API 레퍼런스
 
 ### 핵심 함수
 
@@ -453,9 +443,11 @@ PC(레거시) 파서로 갤러리 페이지에서 게시글 목록을 수집합�
 
 #### `getPost(options)`
 
-게시글 번호로 게시글 내용을 가져옵니다. 기본은 모바일 파서입니다
+`dc.getPost()`는 모바일 웹에서 본문과 댓글을 함께 조회합니다.
 
-댓글이 100개를 넘으면 나머지 페이지를 0.5초 간격으로 추가 요청해 등록순으로 합칩니다. `totalCount`에는 삭제된 댓글도 포함되어 `items.length`보다 클 수 있습니다. 요청 한도 초과(429) 등으로 일부 페이지를 받지 못하면 `comments.incomplete`가 `true`가 됩니다.
+- 댓글이 100개를 넘으면 0.5초 간격으로 나머지 페이지를 조회해 등록순으로 합칩니다.
+- `comments.totalCount`는 삭제된 댓글도 포함하므로 `comments.items.length`보다 클 수 있습니다.
+- 일부 페이지를 가져오지 못하면 `comments.incomplete`가 `true`입니다.
 
 **매개변수:**
 - `options` (GetPostOptions)
@@ -559,11 +551,11 @@ PC(레거시) 파서로 게시글 내용을 가져옵니다. 인터페이스는 
     - `filename` (string): DCInside에 전달할 파일명
     - `contentType` (string): `image/jpeg`, `image/png` 같은 MIME 타입
   - `signmark` (boolean, optional): `true`일 때만 첨부 이미지에 디시 로고와 작성자 닉네임을 표기 (기본값: `false`)
-  - `turnstileToken` (string, optional): 사용자가 브라우저에서 보안 확인을 마치고 받은 토큰
+  - `turnstileToken` (string, optional): Turnstile 일회용 토큰
 
 **반환값:**
 - `Promise<MobileCreatePostResult>`: 성공 여부, 게시글 번호, 리다이렉트 URL, 업로드된 `imageUrls`, 서버 메시지 등을 담은 객체
-- 사전검사에서 거절되면 제출하지 않고 `success: false`, `message`를 반환하며, 보안 확인이 걸린 페이지라면 `challenge`가 포함됩니다.
+- 사전검사 거절 시 제출 없이 `success: false`와 `message`를 반환합니다. 보안 확인이 필요하면 `challenge`도 포함됩니다.
 
 ---
 
